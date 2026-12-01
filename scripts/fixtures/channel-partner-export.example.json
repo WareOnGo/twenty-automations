@@ -6,5 +6,12 @@
   "filters": [
     { "field": "channelPartnerAssigned", "op": "containsAny", "value": ["REPLACE_WITH_VALUE_FROM_MIRROR"] }
   ],
-  "columns": ["opportunityId", "name", "stage", "companyName", "city", "requirementInSft", "budget", "createdAt", "updatedAt", "channelPartnerAssigned", "description"]
+  "columns": [
+    "opportunityId", "name", "stage", "companyName", "city", "requirementInSft", "budget",
+    { "field": "createdAt", "format": "datetime", "timeZone": "Asia/Kolkata" },
+    { "field": "updatedAt", "format": "datetime", "timeZone": "Asia/Kolkata" },
+    "channelPartnerAssigned",
+    { "field": "description", "excludeLinePrefixes": ["Google click ID:"] },
+    "pocName", "pocPhoneNumber", "companyEmail"
+  ]
 }

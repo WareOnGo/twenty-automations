@@ -180,6 +180,50 @@ test('repeat pushes converge by ID, preserve manual columns, and remove leads th
   assert.deepEqual(sheet.values, [['opportunityId', 'name', 'stage', 'Manual notes']]);
 });
 
+test('subscriber display rules redact only selected descriptions, use native click IDs and flatten external contacts', async () => {
+  const description = 'Warehouse brief\r\n  GOOGLE CLICK ID: synthetic-embedded-click\r\nKeep this detail';
+  await insert('lead', { channelPartnerAssigned: ['SYNTHETIC_PARTNER'], leadSource: 'WEBSITE_GOOGLE_ADS',
+    description, gclidGoogleAds: 'synthetic-native-click', createdAt: '2026-12-01T20:50:00Z', updatedAt: null,
+    pocName: { firstName: 'External', lastName: 'Contact' },
+    pocPhoneNumber: { primaryPhoneCallingCode: '+91', primaryPhoneNumber: '+910012345' },
+    companyEmail: { primaryEmail: 'external@example.invalid', additionalEmails: ['not-selected@example.invalid'] } });
+  const columns = ['opportunityId', { field: 'createdAt', format: 'datetime', timeZone: 'Asia/Kolkata' },
+    { field: 'updatedAt', format: 'datetime', timeZone: 'Asia/Kolkata' }, 'pocName', 'pocPhoneNumber', 'companyEmail'];
+  const partner = validateSheetExport(partnerConfig({ columns: [...columns,
+    { field: 'description', excludeLinePrefixes: ['Google click ID:'] }] }));
+  const snapshot = await repository.snapshot(partner, now);
+  assert.equal(snapshot.records[0].data.description, description, 'mirror text stays intact');
+  const external = sheetDataset(partner, snapshot);
+  assert.deepEqual(external.columns, ['opportunityId', 'createdAt', 'updatedAt', 'pocName', 'pocPhoneNumber', 'companyEmail', 'description']);
+  assert.deepEqual(external.rows[0], ['lead', '02 Dec 2026, 02:20 IST', '', 'External Contact', '+910012345',
+    'external@example.invalid', 'Warehouse brief\nKeep this detail']);
+  const ads = validateSheetExport(adsConfig({ columns: ['opportunityId', 'gclid', 'description'],
+    filters: [{ field: 'gclid', op: 'eq', value: 'synthetic-native-click' }] }));
+  const adsSnapshot = await repository.snapshot(ads, now);
+  assert.deepEqual(Object.keys(adsSnapshot.records[0].data).sort(), ['description', 'gclidGoogleAds', 'opportunityId']);
+  assert.deepEqual(sheetDataset(ads, adsSnapshot).rows, [['lead', 'synthetic-native-click', description]]);
+  await repository.saveConfiguration(partner); await repository.saveConfiguration(ads);
+  const f = transport();
+  assert.equal((await f.run()).status, 'ok');
+  assert.deepEqual(f.sheets.get('partner-export').values, [external.columns, ...external.rows]);
+  assert.equal((await f.run()).exports.every(result => result.added === 0 && result.updated === 0), true);
+});
+
+test('invalid display options and invalid formatted dates fail before publishing', () => {
+  for (const column of [
+    { field: 'description', format: 'datetime' },
+    { field: 'createdAt', format: 'datetime', timeZone: 'not-a-time-zone' },
+    { field: 'createdAt', timeZone: 'Asia/Kolkata' },
+    { field: 'description', excludeLinePrefixes: [''] },
+    { field: 'description', excludeLinePrefixes: ['line\nbreak'] },
+    { field: 'name', excludeLinePrefixes: ['prefix'] },
+    { field: 'name', arbitrary: true },
+  ]) assert.throws(() => validateSheetExport(partnerConfig({ columns: ['opportunityId', column] })), /INVALID_EXPORT_/);
+  assert.throws(() => validateSheetExport(partnerConfig({ columns: ['opportunityId', 'description', { field: 'description' }] })), /INVALID_EXPORT_COLUMNS/);
+  const config = validateSheetExport(partnerConfig({ columns: ['opportunityId', { field: 'createdAt', format: 'datetime' }] }));
+  assert.throws(() => sheetDataset(config, { syncedAt: now, records: [{ id: 'lead', data: { createdAt: 'bad-date' } }] }), /UNSUPPORTED_EXPORT_DATE/);
+});
+
 test('an accepted write with a lost response is reconciled next run without duplicate rows', async () => {
   await repository.saveConfiguration(partnerConfig());
   await insert('a', { channelPartnerAssigned: ['SYNTHETIC_PARTNER'] });
@@ -292,6 +336,8 @@ test('cell limits also cover contact fields and arrays, and reject nested object
     ['pocPhoneNumber', { primaryPhoneNumber: 'x'.repeat(40001) }, /EXPORT_CELL_TOO_LARGE/],
     ['channelPartnerAssigned', ['x'.repeat(40001)], /EXPORT_CELL_TOO_LARGE/],
     ['channelPartnerAssigned', [{ private: 'unexpected' }], /UNSUPPORTED_EXPORT_CELL/],
+    ['companyEmail', { primaryEmail: 'x'.repeat(40001) }, /EXPORT_CELL_TOO_LARGE/],
+    ['companyEmail', { primaryEmail: { unexpected: 'object' } }, /UNSUPPORTED_EXPORT_CELL/],
   ]) {
     assert.throws(() => sheetDataset({ columns: ['opportunityId', field] }, {
       syncedAt: now, records: [{ id: 'synthetic', data: { [field]: value } }],

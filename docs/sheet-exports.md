@@ -36,7 +36,7 @@ One private `crm_sheet_exports` row defines one destination tab:
 | `spreadsheetId` | Spreadsheet ID from its URL; nullable while preparing |
 | `sheetId` | Numeric tab ID (`gid`), including `0`; survives tab renames |
 | `filters` | Nonempty list of conditions, combined with AND |
-| `columns` | Ordered field keys; `opportunityId` must be first |
+| `columns` | Ordered field keys or display-rule objects; `opportunityId` must be first |
 
 A destination tab can belong to only one export. Credentials are never stored in
 this table. RLS and revoked public/API-role access keep configuration private.
@@ -46,6 +46,8 @@ Scalar fields accept `eq` with a string or `in` with a nonempty string array.
 string array. Values match exactly, including case. Filters reference stored CRM
 values, not display labels. Additional conditions narrow the same export without
 writing partner-specific code. Unknown fields/operators and empty filters fail.
+The compound contact fields (`pocName`, `pocPhoneNumber`, `companyEmail`) are
+display-only; their object values are not scalar filter values.
 
 The production subscription files live outside the checkout in
 `/home/ec2-user/.config/crm-automations/sheet-exports/`, with mode `0600` inside a
@@ -75,12 +77,36 @@ Two disabled templates are provided:
 - `scripts/fixtures/google-ads-export.example.json`: selects
   `leadSource = WEBSITE_GOOGLE_ADS`.
 
-Both templates include `description`. The partner template adds
-`channelPartnerAssigned`, while the ads template adds `leadSource`; they can use
-completely different column lists. Descriptions preserve the mirror's complete
-plain text, including line breaks, within the documented cell/dataset limits.
-Free text is included only when explicitly selected in a subscription; the default
-column list remains narrower.
+Both templates include `description` and external contact name, primary phone,
+and primary company email. The partner template adds `channelPartnerAssigned`,
+while the ads template adds `leadSource` and `gclid`. They can use completely
+different column lists. `gclid` reads the mirror's native `gclidGoogleAds` field,
+including when used in a filter; it does not guess IDs from description text.
+Missing source values remain blank.
+
+A column may be a field key or an object with display rules:
+
+```json
+[
+  "opportunityId",
+  { "field": "createdAt", "format": "datetime", "timeZone": "Asia/Kolkata" },
+  { "field": "description", "excludeLinePrefixes": ["Google click ID:"] },
+  "pocName", "pocPhoneNumber", "companyEmail"
+]
+```
+
+Headers remain the field keys. `datetime` supports date fields and renders an
+explicit zone, for example `02 Dec 2026, 02:20 IST`; its default zone is UTC when
+omitted. Unformatted date columns retain their source strings. Invalid zones,
+options, or nonempty formatted dates fail before publishing.
+
+Description exclusions remove whole lines whose leading text matches a literal
+prefix, ignoring case and leading whitespace. They are limited to 20 prefixes
+of at most 100 characters each. The partner template removes the click-ID line;
+the ads template keeps the complete description and adds its separate click-ID
+column. Remaining line breaks are preserved. These rules affect only the sheet
+projection; the source mirror is unchanged. No partner name determines behavior.
+Display rules fit the existing `columns` JSON array without a schema migration.
 
 Keep actual configuration in the gitignored `sheet-exports.local/` directory or
 outside the checkout. Adding another partner means adding configuration and granting
@@ -114,8 +140,8 @@ The common sheet-ready format is:
 ```
 
 Cells are strings, nulls become empty strings, multi-selects become comma-separated
-values, and contact names/phones are flattened. Date strings retain the source's
-timezone. Native update timestamps describe the source record; they do not control
+values, and contact names/phones/emails are flattened. Date columns use their
+configured display rules. Native update timestamps describe the source record; they do not control
 which records are exported. Every run evaluates the current mirror, so changes to
 tags or filters take effect even without a new opportunity `updatedAt`.
 
@@ -165,7 +191,11 @@ Removing a configured field does not silently turn its previously exported cells
 into manual notes: the header check rejects that layout. To change the managed
 column layout on a populated tab, prepare a new tab with the desired layout and
 update the destination configuration; separately remove sensitive data from the
-retired tab if its sharing or retention requirements have changed.
+retired tab if its sharing or retention requirements have changed. For an append-only
+column change on the same tab, pause the subscription, verify the added columns are
+empty, explicitly append the new headers, then register the expanded column list and
+resume. Existing rows and any unrelated manual columns must remain intact. The
+publisher never silently accepts a changed populated layout.
 
 Google writes use explicit string cells, preserving phone zeros and preventing
 source strings beginning with `=` from becoming formulas. Updates/appends precede

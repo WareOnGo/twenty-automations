@@ -1,4 +1,4 @@
-import { MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, validateSheetExport } from '../lib/sheet-export.js';
+import { MAX_EXPORT_BYTES, MAX_EXPORT_ROWS, columnField, sourceField, validateSheetExport } from '../lib/sheet-export.js';
 
 const FRESH_MS = 20 * 60_000;
 
@@ -48,11 +48,11 @@ export function createSheetExportRepository(db) {
           WITH matched AS MATERIALIZED (
           SELECT o.opportunity_id AS id,
             (SELECT jsonb_object_agg(field,o.data->field)
-              FROM jsonb_array_elements_text(${JSON.stringify(config.columns)}::jsonb) AS field) AS data
+              FROM jsonb_array_elements_text(${JSON.stringify(config.columns.map(column => sourceField(columnField(column))))}::jsonb) AS field) AS data
           FROM public.opportunities o
           WHERE o.deleted_at IS NULL AND o.data->>'deletedAt' IS NULL
             AND NOT EXISTS (
-              SELECT 1 FROM jsonb_array_elements(${JSON.stringify(config.filters)}::jsonb) AS f
+              SELECT 1 FROM jsonb_array_elements(${JSON.stringify(config.filters.map(filter => ({ ...filter, field: sourceField(filter.field) })))}::jsonb) AS f
               WHERE NOT COALESCE(CASE f->>'op'
                 WHEN 'eq' THEN
                   (CASE WHEN f->>'field'='opportunityId' THEN o.opportunity_id ELSE o.data->>(f->>'field') END)=f->>'value'

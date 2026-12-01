@@ -3,7 +3,7 @@
 export const EXPORT_FIELDS = Object.freeze([
   'opportunityId', 'name', 'description', 'stage', 'companyName', 'city', 'microMarket',
   'requirementInSft', 'budget', 'duration', 'priority', 'leadSource',
-  'channelPartnerAssigned', 'pocName', 'pocPhoneNumber', 'companyEmail',
+  'channelPartnerAssigned', 'pocName', 'pocPhoneNumber', 'companyEmail', 'gclid',
   'primaryAssigneeUserId', 'secondaryAssigneeUserId', 'ownerId', 'repeatClient',
   'industryVertical', 'occupancyTimeline', 'closeDate', 'lastContacted',
   'nextFollowUp', 'createdAt', 'updatedAt',
@@ -19,16 +19,41 @@ export const MAX_EXPORT_BYTES = 8 * 1024 * 1024;
 export const MAX_SHEET_ROWS = 20_000;
 export const MAX_SHEET_COLUMNS = 200;
 const arrays = new Set(['channelPartnerAssigned', 'repeatClient']);
-const filterFields = new Set(EXPORT_FIELDS.filter(field => !['pocName', 'pocPhoneNumber'].includes(field)));
+const filterFields = new Set(EXPORT_FIELDS.filter(field => !['pocName', 'pocPhoneNumber', 'companyEmail'].includes(field)));
+const dateFields = new Set(['createdAt', 'updatedAt', 'closeDate', 'lastContacted', 'nextFollowUp']);
 const scalar = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 500;
+
+export const columnField = column => typeof column === 'string' ? column : column?.field;
+export const sourceField = field => field === 'gclid' ? 'gclidGoogleAds' : field;
 
 export function validateSheetExport(input, { destinationRequired = true } = {}) {
   if (!input || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(input.id ?? '') ||
       (input.enabled !== undefined && typeof input.enabled !== 'boolean')) throw new Error('INVALID_SHEET_EXPORT');
   const columns = input.columns ?? [...DEFAULT_EXPORT_COLUMNS];
-  if (!Array.isArray(columns) || columns[0] !== 'opportunityId' ||
-      columns.some(field => !EXPORT_FIELDS.includes(field)) || new Set(columns).size !== columns.length) {
+  if (!Array.isArray(columns) || columnField(columns[0]) !== 'opportunityId' ||
+      columns.some(column => !EXPORT_FIELDS.includes(columnField(column))) ||
+      new Set(columns.map(columnField)).size !== columns.length) {
     throw new Error('INVALID_EXPORT_COLUMNS');
+  }
+  for (const column of columns) {
+    if (typeof column === 'string') continue;
+    if (Object.keys(column).some(key => !['field', 'format', 'timeZone', 'excludeLinePrefixes'].includes(key))) {
+      throw new Error('INVALID_EXPORT_COLUMN_OPTIONS');
+    }
+    if (column.format !== undefined && (column.format !== 'datetime' || !dateFields.has(column.field))) {
+      throw new Error('INVALID_EXPORT_COLUMN_FORMAT');
+    }
+    if (column.timeZone !== undefined && (column.format !== 'datetime' ||
+        typeof column.timeZone !== 'string' || column.timeZone.length > 100)) throw new Error('INVALID_EXPORT_TIME_ZONE');
+    if (column.format === 'datetime') {
+      try { new Intl.DateTimeFormat('en-IN', { timeZone: column.timeZone ?? 'UTC' }); }
+      catch { throw new Error('INVALID_EXPORT_TIME_ZONE'); }
+    }
+    if (column.excludeLinePrefixes !== undefined && (column.field !== 'description' ||
+        !Array.isArray(column.excludeLinePrefixes) || column.excludeLinePrefixes.length > 20 ||
+        column.excludeLinePrefixes.some(prefix => !scalar(prefix) || prefix.length > 100 || /[\r\n]/.test(prefix)))) {
+      throw new Error('INVALID_EXPORT_LINE_PREFIXES');
+    }
   }
   const filters = input.filters;
   if (!Array.isArray(filters) || !filters.length || filters.length > 10) throw new Error('INVALID_EXPORT_FILTERS');
@@ -62,10 +87,14 @@ function cell(field, value) {
     result = [value.firstName, value.lastName].filter(v => typeof v === 'string' && v).join(' ');
   } else if (field === 'pocPhoneNumber' && typeof value === 'object') {
     if (value.primaryPhoneNumber) {
-      const parts = [value.primaryPhoneCallingCode, value.primaryPhoneNumber].filter(Boolean);
+      const number = value.primaryPhoneNumber;
+      const parts = [String(number).trim().startsWith('+') ? null : value.primaryPhoneCallingCode, number].filter(Boolean);
       if (parts.some(v => !['string', 'number'].includes(typeof v))) throw new Error('UNSUPPORTED_EXPORT_CELL');
       result = parts.join(' ');
     } else result = '';
+  } else if (field === 'companyEmail' && typeof value === 'object') {
+    result = value.primaryEmail ?? '';
+    if (typeof result !== 'string') throw new Error('UNSUPPORTED_EXPORT_CELL');
   } else if (Array.isArray(value)) {
     if (value.some(v => v !== null && typeof v === 'object')) throw new Error('UNSUPPORTED_EXPORT_CELL');
     result = value.map(v => String(v)).join(', ');
@@ -79,15 +108,35 @@ function cell(field, value) {
 
 export function sheetDataset(config, snapshot) {
   let bytes = 0;
+  const formatters = new Map();
   const rows = snapshot.records.map(record => {
-    const row = config.columns.map(field => cell(field, field === 'opportunityId' ? record.id : record.data[field]));
+    const row = config.columns.map(column => {
+      const field = columnField(column);
+      let value = cell(field, field === 'opportunityId' ? record.id : record.data[sourceField(field)]);
+      if (column.excludeLinePrefixes?.length) {
+        const prefixes = column.excludeLinePrefixes.map(prefix => prefix.trim().toLowerCase());
+        value = value.split(/\r\n|\n|\r/)
+          .filter(line => !prefixes.some(prefix => line.trimStart().toLowerCase().startsWith(prefix))).join('\n');
+      }
+      if (value && column.format === 'datetime') {
+        const date = new Date(value);
+        if (!Number.isFinite(+date)) throw new Error('UNSUPPORTED_EXPORT_DATE');
+        const timeZone = column.timeZone ?? 'UTC';
+        if (!formatters.has(timeZone)) formatters.set(timeZone, new Intl.DateTimeFormat('en-IN', {
+          timeZone, year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit',
+          hourCycle: 'h23', timeZoneName: 'short',
+        }));
+        value = formatters.get(timeZone).format(date);
+      }
+      return value;
+    });
     bytes += Buffer.byteLength(JSON.stringify(row));
     if (bytes > MAX_EXPORT_BYTES) throw new Error('EXPORT_DATA_SIZE_LIMIT');
     return row;
   });
   return {
     version: 1, exportId: config.id, source: { object: 'opportunities', syncedAt: snapshot.syncedAt.toISOString() },
-    columns: config.columns,
+    columns: config.columns.map(columnField),
     rows,
   };
 }
