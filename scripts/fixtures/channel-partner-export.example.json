@@ -1,0 +1,10 @@
+{
+  "id": "channel-partner-export",
+  "enabled": false,
+  "spreadsheetId": null,
+  "sheetId": null,
+  "filters": [
+    { "field": "channelPartnerAssigned", "op": "containsAny", "value": ["REPLACE_WITH_VALUE_FROM_MIRROR"] }
+  ],
+  "columns": ["opportunityId", "name", "stage", "companyName", "city", "requirementInSft", "budget", "createdAt", "updatedAt"]
+}

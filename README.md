@@ -105,6 +105,15 @@ call Twenty or a database; verify production RSS and checkpoint progress after d
 - `opportunities.data` retains **every field returned by REST**, including position,
   searchVector, timelineActivities, favorites and new custom fields when returned.
   Both user relations control briefing ownership. Reassignment does not change the stage activity clock.
+  `channelPartnerAssigned` selections are also preserved and refreshed automatically;
+  partner reassignment does not count as sales activity. RFQ intake reads the field's
+  current labels and values from Twenty metadata on each request. No partner roster
+  is stored in code/config, and metadata failures stop intake instead of using stale
+  options. The Twenty API key must be able to read `/rest/metadata/objects`.
+  RFQ lead-source choices also use live metadata. Reminder sources that use the
+  qualification-call draft are configured separately through the server-only
+  comma-separated `CRM_REMINDER_WARM_LEAD_SOURCES`; its generic default is
+  `BROKER,CLIENT_OWNER_REFERRAL`.
 - `crm_records` stores complete note/task JSONB, native timestamps, deletion state and
   `opportunity_ids` for joins. Notes linked only to a company/person are retained too.
   `last_note_text` remains a 2,000-character display excerpt; raw note bodies are uncut.
@@ -141,6 +150,12 @@ finishes. The migration is additive/idempotent and keeps the raw table private w
 RLS and no public/API-role grants. Analyst access belongs on separately masked views.
 
 ## Scheduled jobs
+
+Configured Google Sheet exports run as a follow-up to this existing sync schedule.
+They read only the synced database, use one shared filter/column interface, and remove
+rows that no longer match. Delivery defaults to disabled. See
+[Sheet exports](docs/sheet-exports.md) for the channel-partner and Google Ads templates,
+read-only previews, and credential setup.
 
 Defined in `sql/pg_cron_cutover.sql`, running in Supabase:
 

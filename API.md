@@ -93,7 +93,7 @@ Parses a natural-language RFQ message into a structured opportunity and creates 
 |---|---|---|
 | `name` | string | `Company - Space - Area, City`. `TBD` for unknown parts. |
 | `stage` | enum | Defaults to `RFQ_RECEIVED`. Set only when the message explicitly states one. |
-| `leadSource` | enum | `GODAMWALE`, `BROKER`, or `WHATSAPP_INBOUND`. |
+| `leadSource` | enum | Selected from live Twenty `leadSource` metadata; omitted when no current option fits. |
 | `duration` | enum | `LONG_TERM` (default) or `SHORT_TERM` (only if explicitly < 1 year). |
 | `city` | string | Omitted if not mentioned. |
 | `repeatClient` | string[] | Twenty multi-select: `["OPTION1"]` for a repeat client, `["NO"]` otherwise. |
@@ -104,6 +104,7 @@ Parses a natural-language RFQ message into a structured opportunity and creates 
 | `pocName` | object | `{ firstName, lastName }`. Omitted if not mentioned. |
 | `pocPhoneNumber` | object | `{ primaryPhoneNumber, primaryPhoneCallingCode, primaryPhoneCountryCode }`. Omitted if not mentioned. |
 | `primaryAssigneeUserId` / `secondaryAssigneeUserId` | UUID or null | Explicit permitted intake names resolve against current Workspace Members. First distinct person is primary, second secondary; both null when unassigned. Never core.user IDs. |
+| `channelPartnerAssigned` | string[] | Current Twenty multi-select values for explicitly named channel partners/brokers or partner assignments. Deduplicated; omitted when no partner matches. Separate from teammate assignments. |
 | `createdBy` | object | Set only when `senderNumber` resolved against `VerifiedNumber`. Otherwise Twenty defaults to the API key. |
 
 ### Stage enum
@@ -115,6 +116,17 @@ Twenty's full set, which the mirror and briefings handle: the five above plus `S
 ### Allowed assignment names
 
 Sourced from the `ASSIGNABLE_USERS` env var. Example intake allowlist: `DHAVAL`, `JAYANTH`, `RANITA`, `MANEESH`, `ARNAV`, `MANOHARI`, `NIHAS`, `RAGHAV`.
+
+Channel-partner and lead-source labels/values come from the opportunity's
+`channelPartnerAssigned` and `leadSource` fields in Twenty's `/rest/metadata/objects`
+API on every RFQ request. They are used to
+build the parser schema in memory and validated before creating the opportunity.
+Edits to the picklist apply on the next request without a code change or restart.
+There is no stored roster or fallback list. An unavailable, missing, inactive, or
+malformed field stops intake before AI generation or CRM creation; retry once metadata
+is available. The API key therefore needs read access to object metadata.
+Provider failures return a generic error and status; upstream bodies and contact
+details are not copied into error responses or application logs.
 
 ---
 
@@ -151,6 +163,18 @@ When enabled, assignment reminders run after each non-skipped sync and independe
 require a healthy opportunity checkpoint. Notes/tasks failures do not block them.
 A failed stream or reminder run returns HTTP `503` with top-level `status: "partial"`;
 the nested `streams` and `reminders` results identify which part needs attention.
+
+When `CRM_SHEET_EXPORTS_ENABLED=true`, a non-skipped sync also pushes configured
+Google Sheet exports from the database mirror. `sheetExports` reports `status`
+and per-export `matched`, `added`, `updated`, and `removed` counts. Delivery errors
+make the HTTP response `503`/`partial`, while successful CRM and reminder checkpoints
+remain intact. A failed/stale opportunity checkpoint or an active mirror sync blocks
+sheet reads/writes. Notes/tasks failures alone do not block exports.
+
+The sheet exporter has no public pull endpoint and does not call Twenty. It supports
+both channel-partner membership and lead-source filters through the same configuration
+and versioned row format. See [Sheet exports](docs/sheet-exports.md) for setup, previews,
+filter operators, row ownership, and deletion behavior.
 
 **Response** `202 Accepted` — a run is already in flight, this call was skipped.
 

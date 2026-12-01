@@ -213,6 +213,27 @@ test('secondary assignee changes are retained even without an opportunity timest
   assert.equal(f.state.transitions.length,0);
 });
 
+test('live channel-partner selections refresh without changing sales activity or stage clocks', async () => {
+  const f = fixture({ opportunities: [opportunity('o', { channelPartnerAssigned: ['SYNTHETIC_A'],
+    updatedBy: { source: 'MANUAL' } })] });
+  await f.runSync();
+  const baseline = f.state.opportunities.get('o');
+  const meaningfulAt = baseline.lastMeaningfulUpdateAt.getTime();
+  const stageEnteredAt = baseline.stageEnteredAt.getTime();
+  for (const [index, selections] of [['SYNTHETIC_B', 'SYNTHETIC_C'], []].entries()) {
+    f.streams.opportunities[0] = { ...f.streams.opportunities[0], channelPartnerAssigned: selections,
+      // Cover relation-only refreshes and manual reassignment with a new timestamp.
+      updatedAt: index === 0 ? at : '2026-12-01T00:00:00Z' };
+    assert.equal((await f.runSync()).status, 'ok');
+    const mirrored = f.state.opportunities.get('o');
+    assert.deepEqual(mirrored.data.channelPartnerAssigned, selections);
+    assert.equal(mirrored.lastMeaningfulUpdateAt.getTime(), meaningfulAt);
+    assert.equal(mirrored.stageEnteredAt.getTime(), stageEnteredAt);
+    assert.equal(mirrored.assigneeEmail, null);
+  }
+  assert.equal(f.state.transitions.length, 0);
+});
+
 test('saves each opportunity page before fetching the next and reads at most 60 old snapshots',async()=>{
   const records=Array.from({length:125},(_,i)=>opportunity(`o${i}`));
   const f=fixture({opportunities:async function*(state){
@@ -351,7 +372,7 @@ test('other integrations keep the original assignee, owner, then creator precede
     { twenty_user_id: '00000000-0000-4000-8000-000000000008', name: 'Ranita', email: 'ranita@example.com' },
   ];
   const leadSources = ['WHATSAPP_INBOUND', 'OUTREACH', 'EXISTING_CLIENT', 'CLIENT_OWNER_REFERRAL',
-    'GODAMWALE', 'GW_REACTIVATION', 'BROKER', 'TOLET_BOARDS', 'WEBSITE_SEO', 'WEBSITE_GOOGLE_ADS'];
+    'SYNTHETIC_SOURCE_A', 'SYNTHETIC_SOURCE_B', 'BROKER', 'TOLET_BOARDS', 'WEBSITE_SEO', 'WEBSITE_GOOGLE_ADS'];
   const cases = [
     { primaryAssigneeUserId: '00000000-0000-4000-8000-000000000008', ownerId: 'owner', expected: 'ranita@example.com' },
     { primaryAssigneeUserId: null, secondaryAssigneeUserId: null, ownerId: 'owner', expected: 'owner@example.com' },

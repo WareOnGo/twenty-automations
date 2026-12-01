@@ -60,7 +60,7 @@ export function buildReminderMessage(record, notification, config) {
     " from WareOnGo and I'll be your point of contact for your warehouse requirement" +
     (summary ? " (" + summary + ")" : "") +
     ". Could we have a quick call to confirm the brief and agree the next steps?";
-  const warm = ["GODAMWALE", "BROKER", "CLIENT_OWNER_REFERRAL", "GW_REACTIVATION"].includes(record.leadSource);
+  const warm = (config.warmLeadSources ?? []).includes(record.leadSource);
   const clarification = warm
     ? "I have your initial requirement. Could we schedule a short qualification call to confirm the details and discuss suitable options?"
     : "Could you confirm the required area, preferred micro-market, move-in timeline, clear height, docks, compliance needs and budget? Please share only anything we have not already covered.";

@@ -13,6 +13,9 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        node: ['20', '22']
     env:
       # Unit tests use isolated fakes/PGlite; the E2E harness replaces this with
       # its guarded disposable DB. No production credentials are provided.
@@ -22,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.node }}
           cache: npm
       - name: Install locked dependencies
         env:
@@ -34,6 +37,8 @@ jobs:
           npx --no-install prisma generate
       - name: Regression tests
         run: npm test
+      - name: Dependency security audit
+        run: npm audit --audit-level=high
       - name: End-to-end dry run (no real messages)
         run: npm run reminders:dry-run
 
@@ -46,59 +51,29 @@ jobs:
       - name: Checkout (for reference / future build steps)
         uses: actions/checkout@v4
 
-      - name: Setup SSH (debug)
+      - name: Setup SSH
         env:
           EC2_HOST: ${{ secrets.EC2_HOST }}
           EC2_USER: ${{ secrets.EC2_USER }}
           EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
         run: |
-          set +e
-          echo "=====Secret presence checks"
-          echo "EC2_HOST set: $([ -n "$EC2_HOST" ] && echo yes || echo NO)"
-          echo "EC2_HOST length: ${#EC2_HOST}"
-          echo "EC2_USER set: $([ -n "$EC2_USER" ] && echo yes || echo NO)"
-          echo "EC2_USER length: ${#EC2_USER}"
-          echo "EC2_SSH_KEY set: $([ -n "$EC2_SSH_KEY" ] && echo yes || echo NO)"
-          echo "EC2_SSH_KEY length: ${#EC2_SSH_KEY}"
-          echo "====="
-
-          echo "=====Write key file"
+          set -euo pipefail
+          : "${EC2_HOST:?Missing EC2_HOST}"
+          : "${EC2_USER:?Missing EC2_USER}"
+          : "${EC2_SSH_KEY:?Missing EC2_SSH_KEY}"
+          : "${EC2_KNOWN_HOSTS:?Missing EC2_KNOWN_HOSTS}"
+          umask 077
           mkdir -p ~/.ssh
           printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
-          echo "Key file line count: $(wc -l < ~/.ssh/deploy_key)"
-          echo "Key file first line: $(head -1 ~/.ssh/deploy_key)"
-          echo "Key file last line: $(tail -1 ~/.ssh/deploy_key)"
-          echo "Key file perms: $(stat -c '%a' ~/.ssh/deploy_key)"
-          echo "====="
-
-          echo "=====Validate key format"
-          ssh-keygen -y -f ~/.ssh/deploy_key > /tmp/pub.out 2> /tmp/pub.err
-          rc=$?
-          echo "ssh-keygen -y exit code: $rc"
-          echo "stderr: $(cat /tmp/pub.err)"
-          echo "pubkey (truncated): $(cut -c1-40 /tmp/pub.out)..."
-          echo "====="
-
-          echo "=====Network reachability to $EC2_HOST"
-          echo "-- DNS / ping --"
-          getent hosts "$EC2_HOST" || echo "(no DNS record, likely an IP)"
-          echo "-- TCP port 22 probe (timeout 10s) --"
-          timeout 10 bash -c "</dev/tcp/$EC2_HOST/22" && echo "port 22 OPEN" || echo "port 22 CLOSED/FILTERED (exit $?)"
-          echo "====="
-
-          echo "=====ssh-keyscan (verbose)"
-          ssh-keyscan -v -T 10 -H "$EC2_HOST" >> ~/.ssh/known_hosts 2> /tmp/keyscan.err
-          rc=$?
-          echo "ssh-keyscan exit code: $rc"
-          echo "--- stderr ---"
-          cat /tmp/keyscan.err
-          echo "--- known_hosts lines added: $(wc -l < ~/.ssh/known_hosts) ---"
-          echo "====="
-
-          # Fail loudly only if keyscan genuinely failed
-          if [ $rc -ne 0 ]; then
-            echo "::error::ssh-keyscan failed for host=$EC2_HOST"
+          if ! ssh-keygen -y -P '' -f ~/.ssh/deploy_key >/dev/null 2>&1; then
+            echo "::error::EC2_SSH_KEY must be a valid unencrypted SSH private key"
+            exit 1
+          fi
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          if ! ssh-keygen -F "$EC2_HOST" -f ~/.ssh/known_hosts >/dev/null 2>&1; then
+            echo "::error::EC2_KNOWN_HOSTS must contain the verified deployment host"
             exit 1
           fi
 
@@ -108,7 +83,7 @@ jobs:
           EC2_USER: ${{ secrets.EC2_USER }}
           DEPLOY_SHA: ${{ github.sha }}
         run: |
-          ssh -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=12 -i ~/.ssh/deploy_key "$EC2_USER@$EC2_HOST" bash -s -- "$DEPLOY_SHA" <<'REMOTE'
+          ssh -o StrictHostKeyChecking=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=12 -i ~/.ssh/deploy_key "$EC2_USER@$EC2_HOST" bash -s -- "$DEPLOY_SHA" <<'REMOTE'
             set -euo pipefail
             deployment_sha="$1"
             [[ "$deployment_sha" =~ ^[0-9a-f]{40}$ ]] || exit 1
@@ -140,6 +115,9 @@ jobs:
 
             echo "==> Additive reminder migration (sending remains environment-controlled)"
             npm run reminders:migrate
+
+            echo "==> Additive sheet export configuration (disabled until configured)"
+            npm run sheets:migrate
 
             echo "==> Reload pm2"
             pm2 startOrReload ecosystem.config.cjs --only crm-automations --update-env

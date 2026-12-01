@@ -52,6 +52,79 @@ export async function createOpportunityFromData(data) {
   return body;
 }
 
+// Read the workspace's current picklist for each RFQ. Partner names/values are
+// request-local API data: never keep a checked-in roster or a stale fallback.
+async function getOpportunityPicklists(fields, {
+  fetchImpl = globalThis.fetch, maxPages = 100, pageTimeoutMs = 30_000,
+} = {}) {
+  const baseUrl = process.env.TWENTY_CRM_BASE_URL;
+  const apiKey = process.env.TWENTY_CRM_API_KEY;
+  if (!baseUrl || !apiKey) throw new Error("Twenty credentials are not configured");
+  const seenCursors = new Set();
+  let cursor = null;
+
+  for (let page = 0; page < maxPages; page++) {
+    const url = new URL(`${baseUrl.replace(/\/$/, "")}/rest/metadata/objects`);
+    url.searchParams.set("limit", "60");
+    if (cursor) url.searchParams.set("starting_after", cursor);
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), pageTimeoutMs);
+    let body;
+    try {
+      const response = await fetchImpl(url, {
+        headers: { Authorization: `Bearer ${apiKey}` }, signal: ac.signal, redirect: 'error',
+      });
+      if (!response.ok) throw new Error(`Twenty metadata: HTTP ${response.status}`);
+      body = await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
+    const objects = body?.data?.objects;
+    const pageInfo = body?.pageInfo;
+    if (!Array.isArray(objects) || typeof pageInfo?.hasNextPage !== "boolean") {
+      throw new Error("Twenty metadata: malformed page");
+    }
+    if (pageInfo.hasNextPage && (!objects.length || typeof pageInfo.endCursor !== "string" ||
+        !pageInfo.endCursor || seenCursors.has(pageInfo.endCursor))) {
+      throw new Error("Twenty metadata: incomplete pagination");
+    }
+    const opportunity = objects.find(object => object?.namePlural === "opportunities");
+    if (opportunity) {
+      const result = {};
+      for (const [name, type] of Object.entries(fields)) {
+        const field = Array.isArray(opportunity.fields)
+          ? opportunity.fields.find(field => field?.name === name) : null;
+        if (opportunity.isActive !== true || field?.isActive !== true ||
+            field.type !== type || !Array.isArray(field.options) || field.options.length > 200) {
+          throw new Error("Twenty metadata: required picklist unavailable");
+        }
+        const values = new Set();
+        result[name] = field.options.map(option => {
+          if (typeof option?.value !== "string" || !option.value.trim() || option.value.length > 500 ||
+              typeof option.label !== "string" || !option.label.trim() || option.label.length > 500 || values.has(option.value)) {
+            throw new Error("Twenty metadata: invalid picklist options");
+          }
+          values.add(option.value);
+          return { label: option.label, value: option.value };
+        });
+      }
+      return result;
+    }
+    if (!pageInfo.hasNextPage) throw new Error("Twenty metadata: opportunities object missing");
+    cursor = pageInfo.endCursor;
+    seenCursors.add(cursor);
+  }
+  throw new Error("Twenty metadata: page limit exceeded");
+}
+
+export async function getChannelPartnerOptions(options) {
+  return (await getOpportunityPicklists({ channelPartnerAssigned: 'MULTI_SELECT' }, options)).channelPartnerAssigned;
+}
+
+export function getRfqPicklistOptions(options) {
+  return getOpportunityPicklists({ channelPartnerAssigned: 'MULTI_SELECT', leadSource: 'SELECT' }, options);
+}
+
 /**
  * Yield one validated page at a time. Only IDs/cursors survive between pages;
  * consumers must finish the iterator before checkpointing or reconciling deletions.

@@ -1,0 +1,10 @@
+{
+  "id": "google-ads-export",
+  "enabled": false,
+  "spreadsheetId": null,
+  "sheetId": null,
+  "filters": [
+    { "field": "leadSource", "op": "eq", "value": "WEBSITE_GOOGLE_ADS" }
+  ],
+  "columns": ["opportunityId", "name", "stage", "companyName", "city", "requirementInSft", "budget", "createdAt", "updatedAt"]
+}

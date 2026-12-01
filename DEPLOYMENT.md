@@ -11,6 +11,7 @@ This service runs on a single AWS EC2 instance in `ap-south-1`. GitHub Actions a
 | Resource | ID / Value | Notes |
 |---|---|---|
 | EC2 instance | `i-05dd21da0daf7d078` | Name tag: `crm-automations` |
+| IAM role / instance profile | `crm-automations-sheets` | Attached to the CRM instance for Google Sheets federation; trusts EC2 and has no AWS resource policies |
 | Instance type | `t4g.micro` | 2 vCPU (Graviton arm64), 1 GB RAM |
 | AMI | Amazon Linux 2023 arm64 | `ami-0c64092ef0a77b87f` |
 | Root disk | 8 GB gp3 | Deletes on termination |
@@ -24,12 +25,43 @@ AWS Console links (ap-south-1):
 - Instance: https://ap-south-1.console.aws.amazon.com/ec2/home?region=ap-south-1#InstanceDetails:instanceId=i-05dd21da0daf7d078
 - Security group: https://ap-south-1.console.aws.amazon.com/ec2/home?region=ap-south-1#SecurityGroup:groupId=sg-0542cdfabada9b7dc
 
+### Google Sheets authentication
+
+The [setup record](docs/aws-google-sheets-setup.md) lists the applied changes,
+verification results, credential lifecycle, and remaining activation work.
+
+The CRM instance authenticates through AWS Workload Identity Federation. Its IAM
+role supplies temporary credentials through IMDSv2; Google exchanges them for a
+short-lived token for the Sheets service account. No Google private key is needed.
+
+| Resource | Value |
+|---|---|
+| Google project | `wareongo-context-engine` (number `703434291636`) |
+| Service account | `sheets-automation@wareongo-context-engine.iam.gserviceaccount.com` |
+| Workload identity pool / provider | `crm-sheets` / `aws-ec2` (global) |
+| Allowed AWS identity | `arn:aws:sts::111206816712:assumed-role/crm-automations-sheets/i-05dd21da0daf7d078` |
+| Service-account permission | `roles/iam.workloadIdentityUser`, granted only to that identity |
+
+Both the provider condition and service-account binding restrict access to that
+specific instance and role. Replacing the instance or renaming its role requires
+updating both restrictions. The AWS role has no AWS resource policies.
+
+`GOOGLE_APPLICATION_CREDENTIALS` in the server's `.env` points to
+`/home/ec2-user/.config/crm-automations/google-aws-federation.json`. This file
+contains federation settings, not a private key, and stays outside the checkout.
+The authentication library obtains and refreshes tokens automatically.
+
+Share each destination spreadsheet with the service-account email as **Editor**.
+Keep `CRM_SHEET_EXPORTS_ENABLED=false` until the exporter is deployed and the
+destination configurations are ready; see [sheet export setup](docs/sheet-exports.md).
+
 ### On the server
 
 | Path | What it is |
 |---|---|
 | `/home/ec2-user/app` | The deployed git checkout (origin: this repo, branch: `main`) |
 | `/home/ec2-user/app/.env` | Real environment variables — **not in git** |
+| `/home/ec2-user/.config/crm-automations/google-aws-federation.json` | Google federation configuration, mode `0600`; contains no private key |
 | `/home/ec2-user/app/ecosystem.config.cjs` | Versioned pm2 process config and memory budget |
 | `/home/ec2-user/.pm2/logs/crm-automations-*.log` | App stdout + stderr |
 | `/etc/caddy/Caddyfile` | Reverse proxy config (`:80` → `127.0.0.1:3000`) |
@@ -56,14 +88,18 @@ The workflow is defined in `.github/workflows/deploy.yml`.
 
 ### What it does
 
-1. Checks out the repo (for reference — we don't actually build anything in CI right now)
-2. Writes the `EC2_SSH_KEY` secret to a file, adds the EC2 host to `known_hosts`
-3. SSHes into the instance as `ec2-user` and runs:
-   - `git fetch --all --prune`
-   - `git reset --hard origin/main`
+1. Installs the lockfile, validates/generates Prisma, runs regression tests, audits
+   dependencies, and runs the isolated reminder dry-run harness on Node 20 and 22.
+   No production credentials are provided to verification jobs.
+2. Writes `EC2_SSH_KEY` and the independently verified `EC2_KNOWN_HOSTS` secret to
+   mode-0600 files. Key contents are never logged; SSH requires the pinned host key.
+3. After verification, SSHes into the instance as `ec2-user` and runs:
+   - `git fetch origin <verified commit SHA>`
+   - `git reset --hard <verified commit SHA>`
    - Locked dependency install (including the pinned Prisma CLI), with automatic client generation disabled and bounded memory/time
    - Explicit `prisma generate` with the installed CLI; no implicit dependency installs
-   - `npm test` and the idempotent, CRM-only `npm run sync:migrate`
+   - Idempotent, additive `npm run sync:migrate` and `npm run reminders:migrate`
+   - `npm run sheets:migrate` installs private export configuration; delivery stays disabled until configured
    - `pm2 startOrReload ecosystem.config.cjs --only crm-automations --update-env` (applies the versioned heap budget too)
    - `pm2 save`
 4. Hits `http://<EC2_HOST>/health` up to 5 times; fails the workflow if we never get a 200
@@ -77,8 +113,15 @@ Set at: **Repo → Settings → Secrets and variables → Actions → New reposi
 | `EC2_HOST` | `13.206.110.74` (the current public IP) |
 | `EC2_USER` | `ec2-user` |
 | `EC2_SSH_KEY` | Full contents of the deploy private key, including the `-----BEGIN ... -----` / `-----END ...-----` lines |
+| `EC2_KNOWN_HOSTS` | Verified OpenSSH known-hosts entry for `EC2_HOST`; obtain the server public host key through a trusted existing SSH session or AWS console |
 
 > **Don't put `.pem` contents from `~/.ssh/crm-ec2.pem` in here.** Use the dedicated deploy key (`~/.ssh/gha_deploy`). If you lose it, generate a new one and repeat the "rotating the deploy key" procedure below.
+
+The pinned host-key secret was installed for this release using the server's
+Ed25519 public host key retrieved over an already trusted SSH connection. When the
+address changes, update the known-hosts hostname as well as `EC2_HOST`. When the
+instance is replaced, independently verify its new key before replacing the pin.
+Do not accept an unauthenticated `ssh-keyscan` result as proof of server identity.
 
 ### Watching a deploy
 
@@ -226,6 +269,7 @@ aws ec2 terminate-instances --region ap-south-1 --instance-ids i-05dd21da0daf7d0
 
 > **Important:** after a stop+start cycle, the public IP changes. You must update:
 > - The `EC2_HOST` secret in GitHub
+> - The hostname in `EC2_KNOWN_HOSTS`, preserving the verified key for the same instance
 > - Your local `~/.ssh/known_hosts` entry (`ssh-keygen -R OLD_IP`)
 
 If you don't want this fragility, allocate an Elastic IP — it costs the same as the auto-assigned public IP (~$3.6/mo in ap-south-1) but survives stop/start.
@@ -241,7 +285,9 @@ If you don't want this fragility, allocate an Elastic IP — it costs the same a
 
 ### CI run: `Host key verification failed`
 
-- Something changed on the server side (e.g. instance was recreated). The workflow runs `ssh-keyscan` fresh each time so this usually shouldn't happen, but if it does, stopping and restarting the instance is the usual cause.
+- The pinned key/address no longer matches. Confirm the instance identity through
+  an independent trusted channel, then update `EC2_KNOWN_HOSTS` and, if needed,
+  `EC2_HOST`. Do not disable strict host-key checking to bypass this failure.
 
 ### CI run: Deploy step succeeds but Health check fails
 

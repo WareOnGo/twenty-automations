@@ -1,12 +1,23 @@
 node_modules
 # Keep environment variables out of version control
 .env
+.env.*
+!.env.example
 
 /generated/prisma
 
 # Local-only secrets (never commit)
 crm-ec2-key.txt
 *.pem
+*.key
+*.p12
+*.pfx
+.aws/
+.gcloud/
+*credentials*.json
+*service-account*.json
+google-aws-federation.json
+crm-sheets-aws.json
 
 # SQL files kept local (contain operational secrets / DB-only logic)
 sql/
@@ -17,3 +28,6 @@ TESTING.md
 
 # Rendered mail previews — contain real customer data, never commit
 preview/
+
+# Local export destinations, filter values, and rendered lead data.
+sheet-exports.local/

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listRecordsSince, listRecordPages } from '../src/services/twenty.service.js';
+import { getChannelPartnerOptions, listRecordsSince, listRecordPages } from '../src/services/twenty.service.js';
 
 process.env.TWENTY_CRM_BASE_URL='https://twenty.invalid';
 process.env.TWENTY_CRM_API_KEY='test-only';
@@ -68,4 +68,67 @@ test('iterator rejects a later duplicate after an earlier valid page',async()=>{
 test('iterator rejects a provider page that exceeds the requested batch size',async()=>{
   const iterator=listRecordPages('notes',{fetchImpl:transport([page([record('a'),record('b')])]),pageLimit:1});
   await assert.rejects(iterator.next(),/oversized page/);
+});
+
+// Synthetic metadata only; the real channel-partner roster belongs in Twenty.
+const partnerOptions = [{ label: 'Synthetic Partner A', value: 'SYNTHETIC_A', color: 'blue' }];
+const opportunityMetadata = (field = {}) => ({ namePlural: 'opportunities', isActive: true,
+  fields: [{ name: 'channelPartnerAssigned', type: 'MULTI_SELECT', isActive: true, options: partnerOptions, ...field }] });
+const metadataPage = (objects, hasNextPage = false, endCursor = null) => ({ data: { objects }, pageInfo: { hasNextPage, endCursor } });
+
+test('channel-partner metadata follows cursors and returns exact live labels and values', async () => {
+  const pages = [metadataPage([{ namePlural: 'companies' }], true, 'next-object'), metadataPage([opportunityMetadata()])];
+  const calls = [];
+  const options = await getChannelPartnerOptions({ fetchImpl: async (url, init) => {
+    calls.push(url);
+    assert.equal(init.headers.Authorization, 'Bearer test-only');
+    assert.equal(url.pathname, '/rest/metadata/objects');
+    return { ok: true, json: async () => pages.shift() };
+  } });
+  assert.deepEqual(options, [{ label: 'Synthetic Partner A', value: 'SYNTHETIC_A' }]);
+  assert.equal(calls[1].searchParams.get('starting_after'), 'next-object');
+});
+
+test('channel-partner options refresh after edits, additions, and removals without a restart', async () => {
+  const changed = [{ label: 'Renamed Synthetic Partner', value: 'SYNTHETIC_B' }];
+  const fetchImpl = transport([metadataPage([opportunityMetadata()]),
+    metadataPage([opportunityMetadata({ options: changed })]), metadataPage([opportunityMetadata({ options: [] })])]);
+  assert.equal((await getChannelPartnerOptions({ fetchImpl }))[0].value, 'SYNTHETIC_A');
+  assert.deepEqual(await getChannelPartnerOptions({ fetchImpl }), changed);
+  assert.deepEqual(await getChannelPartnerOptions({ fetchImpl }), []);
+});
+
+for (const [name, body] of [
+  ['missing objects', { pageInfo: { hasNextPage: false } }],
+  ['missing page info', { data: { objects: [opportunityMetadata()] } }],
+  ['missing opportunity', metadataPage([])],
+  ['inactive opportunity', metadataPage([{ ...opportunityMetadata(), isActive: false }])],
+  ['missing field', metadataPage([{ ...opportunityMetadata(), fields: [] }])],
+  ['inactive field', metadataPage([opportunityMetadata({ isActive: false })])],
+  ['changed field type', metadataPage([opportunityMetadata({ type: 'RELATION' })])],
+  ['missing options', metadataPage([opportunityMetadata({ options: null })])],
+  ['malformed option', metadataPage([opportunityMetadata({ options: [null] })])],
+  ['missing label', metadataPage([opportunityMetadata({ options: [{ value: 'SYNTHETIC_A' }] })])],
+  ['blank value', metadataPage([opportunityMetadata({ options: [{ label: 'Synthetic', value: '' }] })])],
+  ['duplicate values', metadataPage([opportunityMetadata({ options: [...partnerOptions, ...partnerOptions] })])],
+  ['missing cursor', metadataPage([{ namePlural: 'companies' }], true)],
+]) test(`channel-partner metadata rejects ${name}`, async () => {
+  await assert.rejects(getChannelPartnerOptions({ fetchImpl: transport([body]) }), /Twenty metadata:/);
+});
+
+test('channel-partner metadata rejects looping or capped pagination', async () => {
+  const body = metadataPage([{ namePlural: 'companies' }], true, 'same-cursor');
+  await assert.rejects(getChannelPartnerOptions({ fetchImpl: transport([body, body]) }), /incomplete pagination/);
+  await assert.rejects(getChannelPartnerOptions({ fetchImpl: transport([body]), maxPages: 1 }), /page limit/);
+});
+
+test('channel-partner metadata failures never expose upstream bodies and body reads time out', async () => {
+  let bodyRead = false;
+  await assert.rejects(getChannelPartnerOptions({ fetchImpl: async () => ({ ok: false, status: 403,
+    json: async () => { bodyRead = true; return { private: 'data' }; } }) }), /^Error: Twenty metadata: HTTP 403$/);
+  assert.equal(bodyRead, false);
+  await assert.rejects(getChannelPartnerOptions({ pageTimeoutMs: 10,
+    fetchImpl: async (url, { signal }) => ({ ok: true, json: () => new Promise((resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('metadata timeout')), { once: true });
+    }) }) }), /metadata timeout/);
 });

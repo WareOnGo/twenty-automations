@@ -112,6 +112,22 @@ model SyncCheckpoint {
   @@map("sync_checkpoints")
 }
 
+// Private destination/filter configuration. Installed with sheets:migrate.
+// Credentials live outside the database/repository; runtime uses parameterized SQL.
+model CrmSheetExport {
+  id            String   @id
+  enabled       Boolean  @default(false)
+  spreadsheetId String?  @map("spreadsheet_id")
+  sheetId       Int?     @map("sheet_id")
+  filters       Json
+  columns       Json
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([spreadsheetId, sheetId])
+  @@map("crm_sheet_exports")
+}
+
 // CRM reminder beta: private tables installed by reminders:migrate, never db push.
 // Runtime uses fenced SQL so deployment does not depend on regenerating the client.
 model CrmReminderRollout {

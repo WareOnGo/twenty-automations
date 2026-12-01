@@ -26,7 +26,7 @@ export async function processRfq(req, res) {
         };
       } else {
         console.warn(
-          `[rfq] no twenty mapping for senderNumber=${senderNumber} (matched=${Boolean(user)})`
+          `[rfq] no twenty mapping for sender (matched=${Boolean(user)})`
         );
       }
     }
@@ -34,13 +34,12 @@ export async function processRfq(req, res) {
     const result = await createOpportunityFromData(parsed);
     res.status(201).json({ parsed, crm: result });
   } catch (err) {
-    const status = err.status || 500;
-    // err.body holds Twenty's actual rejection detail (set in twenty.service.js).
-    // Log it — otherwise a 400 from Twenty is opaque both here and to the caller.
-    const detail = err.body ? ` body=${JSON.stringify(err.body)}` : "";
-    console.error(`[rfq] create failed: status=${status} ${err.message}${detail}`);
+    const status = Number.isInteger(err.status) && err.status >= 400 && err.status <= 599 ? err.status : 500;
+    // Provider errors can echo credentials, RFQs and contact details. Keep both
+    // the HTTP response and production logs independent of provider bodies.
+    console.error(`[rfq] create failed: status=${status}`);
     res.status(status).json({
-      error: status >= 500 ? "Internal server error" : err.message,
+      error: status >= 500 ? "Internal server error" : "RFQ request failed",
     });
   }
 }

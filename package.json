@@ -14,7 +14,11 @@
     "sync:benchmark": "node --max-old-space-size=192 scripts/benchmark-sync-memory.js",
     "sync:migrate": "node scripts/migrate-crm-records.js",
     "reminders:migrate": "node scripts/migrate-lead-reminders.js",
-    "reminders:dry-run": "node scripts/dry-run-lead-reminders.js"
+    "reminders:dry-run": "node scripts/dry-run-lead-reminders.js",
+    "sheets:migrate": "node scripts/migrate-sheet-exports.js",
+    "sheets:configure": "node scripts/sheet-exports.js configure",
+    "sheets:preview": "node scripts/sheet-exports.js preview",
+    "sheets:fields": "node scripts/sheet-exports.js fields"
   },
   "keywords": [],
   "author": "",
@@ -24,6 +28,7 @@
     "cors": "^2.8.6",
     "dotenv": "^17.4.1",
     "express": "^5.2.1",
+    "google-auth-library": "10.9.1",
     "openai": "^6.33.0",
     "resend": "^6.10.0"
   },
@@ -31,5 +36,11 @@
     "@electric-sql/pglite": "0.5.11",
     "@electric-sql/pglite-socket": "0.2.14",
     "prisma": "^6.19.3"
+  },
+  "overrides": {
+    "@prisma/config@6.19.3": {
+      "deepmerge-ts": "8.0.0",
+      "effect": "3.22.1"
+    }
   }
 }

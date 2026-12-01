@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { listRecordsSince } from "./twenty.service.js";
+import { getRfqPicklistOptions, listRecordsSince } from "./twenty.service.js";
 import { resolveAssigneeNames } from "../lib/crm-assignments.js";
 
 const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -25,7 +25,7 @@ const opportunitySchema = {
       additionalProperties: false,
     },
     stage: { type: "string", enum: ["NEW_LEAD", "RFQ_RECEIVED", "RFQ_NOT_RELEVANT", "PROPOSAL_SHARED", "FOLLOW_UP"] },
-    leadSource: { type: "string", enum: ["GODAMWALE", "BROKER", "WHATSAPP_INBOUND"] },
+    leadSource: { type: "string" },
     duration: { type: "string", enum: ["LONG_TERM", "SHORT_TERM"] },
     city: { type: "string", description: "City mentioned in the RFQ. Use empty string if not mentioned." },
     repeatCustomer: { type: "boolean" },
@@ -62,6 +62,28 @@ const opportunitySchema = {
 
 export async function parseRfq(rfqText) {
   const today = new Date().toISOString().split("T")[0];
+  const { channelPartnerAssigned: channelPartnerOptions, leadSource: leadSourceOptions } = await getRfqPicklistOptions();
+  const channelPartnerValues = new Set(channelPartnerOptions.map(option => option.value));
+  const leadSourceValues = new Set(leadSourceOptions.map(option => option.value));
+  const schema = {
+    ...opportunitySchema,
+    properties: {
+      ...opportunitySchema.properties,
+      leadSource: {
+        type: 'string', enum: [...leadSourceValues, ''],
+        description: `Match the RFQ's source to these current Twenty labels and return its exact value: ${JSON.stringify(leadSourceOptions)}. Use an empty string when no available option fits.`,
+      },
+      channelPartnerAssigned: {
+        type: "array",
+        items: {
+          type: "string",
+          ...(channelPartnerOptions.length ? { enum: [...channelPartnerValues] } : {}),
+        },
+        description: `Channel partners explicitly identified or assigned in the RFQ. Return exact values matching these current Twenty labels: ${JSON.stringify(channelPartnerOptions)}. Use [] if none match or the list is empty.`,
+      },
+    },
+    required: [...opportunitySchema.required, "channelPartnerAssigned"],
+  };
 
   const completion = await openai.chat.completions.create({
     model: process.env.RFQ_MODEL || "gpt-4o",
@@ -82,7 +104,7 @@ FIELD INSTRUCTIONS:
 - amount.amountMicros: The TOTAL deal size as a plain number string — no multiplication. E.g. Rs 2,20,000 → "220000". 5 lakhs → "500000". 1.5 crore → "15000000". ONLY use this if the total deal value is explicitly mentioned. Use "0" if not mentioned. Do NOT derive this from per-sqft rates.
 - amount.currencyCode: Almost always "INR" unless USD/EUR is explicitly stated.
 - stage: Default to "RFQ_RECEIVED". Valid stages are NEW_LEAD, RFQ_RECEIVED, RFQ_NOT_RELEVANT, PROPOSAL_SHARED, FOLLOW_UP. If the text explicitly mentions a matching keyword — even misspelled or informal (e.g. "proposal sent"/"proposal shared" → PROPOSAL_SHARED, "following up"/"follow up done" → FOLLOW_UP, "not relevant"/"irrelevant"/"spam" → RFQ_NOT_RELEVANT, "new lead" → NEW_LEAD) — map it to that enum value. Do NOT infer a stage from context; only match when the user explicitly states one.
-- leadSource: "GODAMWALE" if Godamwale/platform is mentioned, "BROKER" if a broker/agent/referral is mentioned, "WHATSAPP_INBOUND" if the client reached out directly or source is unclear.
+- leadSource: Match an explicitly stated source to the current live labels in the schema. Use the broker/referral option for a broker/agent/referral, and the WhatsApp inbound option for direct inbound or an unclear source, only when that option exists in the live list. Return the exact API value, or "" if no available option fits. Do not invent a value or infer a channel-partner assignment from the source.
 - duration: "LONG_TERM" if lock-in/duration is 1 year or above, or if duration is not mentioned. "SHORT_TERM" only if explicitly under 1 year, spot, or one-time.
 - city: Exact city name. Use "" if not mentioned.
 - repeatCustomer: true ONLY if the text explicitly says existing client, repeat customer, or similar. Default false.
@@ -93,6 +115,7 @@ FIELD INSTRUCTIONS:
 - pocPhoneNumber.primaryPhoneCallingCode: Default "+91" (Indian numbers) unless a different country code is explicitly mentioned.
 - pocPhoneNumber.primaryPhoneCountryCode: Default "IN" (India) unless a different country is explicitly mentioned.
 - budget: Budget per square foot as a plain number string. E.g. Rs 25/sqft → "25". Use "" if not mentioned. Do NOT derive this from total deal size.
+- channelPartnerAssigned: Use only the live channel-partner options in the schema. Select a partner only when the RFQ explicitly identifies them as its channel partner/broker or asks to assign the lead to that partner. Match the label and return its exact API value. Do not infer partners from lead source, client/POC names, greetings, or signatures. Unclear or unknown partners must yield []. Channel-partner assignments are separate from teammate assignments in assignTo.
 - assignTo: List of teammate first names the sender EXPLICITLY asks to assign this RFQ to. Trigger phrases include "assign to <name>", "assigned to <name>", "<name> please handle", "give to <name>", "for <name>". DO NOT include names that appear for any other reason (greetings, signatures, mentions of who the lead is from, who the POC is, etc.). When in doubt, leave it empty. The output is a list of LOWERCASE first names only (e.g. ["jayanth", "dhaval"]). Empty array [] if no explicit assignment intent.`,
       },
       { role: "user", content: rfqText },
@@ -102,7 +125,7 @@ FIELD INSTRUCTIONS:
       json_schema: {
         name: "opportunity",
         strict: true,
-        schema: opportunitySchema,
+        schema,
       },
     },
   });
@@ -112,6 +135,22 @@ FIELD INSTRUCTIONS:
     parsed = JSON.parse(completion.choices[0].message.content);
   } catch {
     throw new Error("Failed to parse AI response as JSON");
+  }
+
+  // Validate again after generation; never write an invented/retired option or
+  // confuse a display label with the enum value expected by Twenty.
+  if (!Array.isArray(parsed?.channelPartnerAssigned) ||
+      parsed.channelPartnerAssigned.some(value => !channelPartnerValues.has(value))) {
+    throw new Error("INVALID_CRM_CHANNEL_PARTNERS");
+  }
+  if (typeof parsed.leadSource !== 'string' || (parsed.leadSource && !leadSourceValues.has(parsed.leadSource))) {
+    throw new Error('INVALID_CRM_LEAD_SOURCE');
+  }
+  if (!parsed.leadSource) delete parsed.leadSource;
+  if (parsed.channelPartnerAssigned.length) {
+    parsed.channelPartnerAssigned = [...new Set(parsed.channelPartnerAssigned)];
+  } else {
+    delete parsed.channelPartnerAssigned;
   }
 
   // Always use the raw RFQ text as the description

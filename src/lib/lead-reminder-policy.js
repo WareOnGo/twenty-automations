@@ -47,6 +47,8 @@ export function reminderConfig(env = process.env, { forPreview = false } = {}) {
       Object.entries(aliases).some(([key, id]) => !/^[A-Z][A-Z0-9_ ]*$/.test(key) ||
         !Number.isSafeInteger(id) || id <= 0)) throw new Error("INVALID_REMINDER_ASSIGNEE_MAP");
   return { enabled, betaIds, escalationIds, cutoff: new Date(cutoff).toISOString(),
+    warmLeadSources: String(env.CRM_REMINDER_WARM_LEAD_SOURCES ?? 'BROKER,CLIENT_OWNER_REFERRAL')
+      .split(',').map(value => value.trim()).filter(Boolean),
     aliases, escalationExemptIds, apiUrl: api.origin, apiKey: env.RAMESH_AUTOMATION_API_KEY, crmUrl: crm.origin };
 }
 

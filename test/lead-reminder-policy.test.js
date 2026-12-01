@@ -182,6 +182,14 @@ test("message includes actionable drafts, no fabricated inventory, and stays wit
   assert.doesNotMatch(message, /email sent|draft saved in Gmail/i);
 });
 
+test('qualification-call sources come from configuration, not a provider roster', () => {
+  const configured = reminderConfig({ ...env, CRM_REMINDER_WARM_LEAD_SOURCES: 'SYNTHETIC_SOURCE' });
+  const record = lead({ leadSource: 'SYNTHETIC_SOURCE' });
+  const [n] = dueNotifications(plan(record), record, roster, configured, at);
+  assert.match(buildReminderMessage(record, n, configured), /Qualification-call draft/);
+  assert.match(buildReminderMessage(record, n, { ...configured, warmLeadSources: [] }), /Clarification draft/);
+});
+
 
 test("legacy reminder episodes keep their clocks, IDs and completions when upgraded to user IDs", () => {
   const record = lead({ ...assignment(["MANEESH", "NIHAS"]) });
