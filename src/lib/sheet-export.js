@@ -1,7 +1,7 @@
 // The same flat, versioned format is used for previews and every sheet destination.
 // Filter values and destination IDs are configuration data, never source constants.
 export const EXPORT_FIELDS = Object.freeze([
-  'opportunityId', 'name', 'stage', 'companyName', 'city', 'microMarket',
+  'opportunityId', 'name', 'description', 'stage', 'companyName', 'city', 'microMarket',
   'requirementInSft', 'budget', 'duration', 'priority', 'leadSource',
   'channelPartnerAssigned', 'pocName', 'pocPhoneNumber', 'companyEmail',
   'primaryAssigneeUserId', 'secondaryAssigneeUserId', 'ownerId', 'repeatClient',

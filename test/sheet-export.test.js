@@ -132,6 +132,29 @@ test('preview uses a flat versioned projection without a destination, credential
   assert.equal((await pg.query('SELECT count(*)::int AS count FROM sync_checkpoints')).rows[0].count, 1);
 });
 
+test('one publisher applies independent subscriber filters and columns, including literal multiline descriptions', async () => {
+  await repository.saveConfiguration(partnerConfig({ columns: ['opportunityId', 'channelPartnerAssigned', 'description'] }));
+  await repository.saveConfiguration(adsConfig({ columns: ['opportunityId', 'leadSource', 'name', 'description'] }));
+  const description = '=1+2\nSynthetic warehouse brief, with "quoted" details.';
+  await insert('both', { channelPartnerAssigned: ['SYNTHETIC_PARTNER'], leadSource: 'WEBSITE_GOOGLE_ADS', description });
+  await insert('partner-only', { channelPartnerAssigned: ['SYNTHETIC_PARTNER'], description: null });
+  await insert('ads-only', { leadSource: 'WEBSITE_GOOGLE_ADS', description: 'Synthetic ads brief' });
+  const f = transport();
+  assert.equal((await f.run()).status, 'ok');
+  const partnerSheet = f.sheets.get('partner-export');
+  const adsSheet = f.sheets.get('ads-export');
+  assert.deepEqual(partnerSheet.values, [['opportunityId', 'channelPartnerAssigned', 'description'],
+    ['both', 'SYNTHETIC_PARTNER', description], ['partner-only', 'SYNTHETIC_PARTNER', '']]);
+  assert.deepEqual(adsSheet.values, [['opportunityId', 'leadSource', 'name', 'description'],
+    ['ads-only', 'WEBSITE_GOOGLE_ADS', 'Synthetic ads-only', 'Synthetic ads brief'],
+    ['both', 'WEBSITE_GOOGLE_ADS', 'Synthetic both', description]]);
+  await pg.query("UPDATE opportunities SET data=data||$1::jsonb WHERE opportunity_id='both'",
+    [JSON.stringify({ channelPartnerAssigned: [], description: 'Updated\nfrom the mirror' })]);
+  assert.equal((await f.run()).status, 'ok');
+  assert.deepEqual(partnerSheet.values.slice(1), [['partner-only', 'SYNTHETIC_PARTNER', '']]);
+  assert.deepEqual(adsSheet.values[2], ['both', 'WEBSITE_GOOGLE_ADS', 'Synthetic both', 'Updated\nfrom the mirror']);
+});
+
 test('repeat pushes converge by ID, preserve manual columns, and remove leads that stop matching', async () => {
   await repository.saveConfiguration(partnerConfig());
   await insert('a', { channelPartnerAssigned: ['SYNTHETIC_PARTNER'] });

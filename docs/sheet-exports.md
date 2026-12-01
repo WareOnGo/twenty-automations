@@ -5,6 +5,20 @@ The existing ten-minute `/sync` job runs the exporter after reminders. It reads
 Script, additional scheduler, or live Twenty dependency in the export path. Channel
 partners and Google Ads use the same format, filter evaluator, and delivery code.
 
+The exporter is the publisher; each private configuration row is a sheet
+subscription with its own filters and ordered columns:
+
+```text
+Existing ten-minute cron → /sync → synced Postgres mirror → sheet publisher
+                                                          ├─ subscription A: filters + columns → tab A
+                                                          └─ subscription B: filters + columns → tab B
+```
+
+There is no broker or extra cron. Each successful source refresh feeds the same
+publisher, including the existing nightly full sync. Configuration changes take
+effect on the next run. A failed subscriber is retried independently and does not
+prevent the others from publishing.
+
 Delivery is disabled by default. Sheet links, partner values, and credentials are
 provided separately; the repository contains no real partner configuration.
 
@@ -33,6 +47,23 @@ string array. Values match exactly, including case. Filters reference stored CRM
 values, not display labels. Additional conditions narrow the same export without
 writing partner-specific code. Unknown fields/operators and empty filters fail.
 
+The production subscription files live outside the checkout in
+`/home/ec2-user/.config/crm-automations/sheet-exports/`, with mode `0600` inside a
+mode-`0700` directory. The current filenames are `channel-partner-export.json`
+and `google-ads-export.json`; their real destinations and selected partner value
+are private configuration. The application reads registered database rows, so
+editing a file takes effect only after running `sheets:configure`:
+
+```bash
+# Run on the worker from /home/ec2-user/app.
+npm run sheets:preview -- --config=/home/ec2-user/.config/crm-automations/sheet-exports/channel-partner-export.json
+npm run sheets:configure -- /home/ec2-user/.config/crm-automations/sheet-exports/channel-partner-export.json
+```
+
+Use the other file for the ads subscription, or add a new file with a unique ID
+for a future subscriber. Confirm the filter's exact API value against Twenty
+metadata when setting it up; recurring publication reads only the synced mirror.
+
 Use `npm run sheets:fields` to list the supported field keys and default columns.
 The shared field allowlist is in `src/lib/sheet-export.js`; exposing another simple
 CRM field requires adding its key there, with no new exporter or scheduler.
@@ -43,6 +74,13 @@ Two disabled templates are provided:
   with the exact value in the mirror's `channelPartnerAssigned` array.
 - `scripts/fixtures/google-ads-export.example.json`: selects
   `leadSource = WEBSITE_GOOGLE_ADS`.
+
+Both templates include `description`. The partner template adds
+`channelPartnerAssigned`, while the ads template adds `leadSource`; they can use
+completely different column lists. Descriptions preserve the mirror's complete
+plain text, including line breaks, within the documented cell/dataset limits.
+Free text is included only when explicitly selected in a subscription; the default
+column list remains narrower.
 
 Keep actual configuration in the gitignored `sheet-exports.local/` directory or
 outside the checkout. Adding another partner means adding configuration and granting

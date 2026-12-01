@@ -6,7 +6,9 @@ AWS-to-Google authentication is configured and has been tested on the production
 CRM instance. The worker can read both shared destination spreadsheets and reports
 Editor access on both. At the initial authentication check, the sheet exporter
 was a local code change awaiting deployment and destination configuration.
-`CRM_SHEET_EXPORTS_ENABLED` was set to `false` and remains disabled for the release.
+`CRM_SHEET_EXPORTS_ENABLED` was set to `false` for that initial deployment. Later
+subscription activation is managed through the private files and database rows
+described in [sheet exports](sheet-exports.md#configuration).
 
 This records the changes actually applied. See [sheet exports](sheet-exports.md)
 for the export interface and [deployment](../DEPLOYMENT.md) for routine operations.
