@@ -12,13 +12,25 @@ export async function migrateSheetExports(db) {
       if (!existing[0].marker?.startsWith('wareongo.crm-sheet-exports.v1:')) {
         throw new Error('UNRECOGNIZED_SHEET_EXPORT_SCHEMA');
       }
-      return { alreadyApplied: true };
+    } else {
+      const sql = fs.readFileSync(new URL('../migrations/20261202_sheet_exports.sql', import.meta.url), 'utf8');
+      for (const statement of sql.split('-- statement-breakpoint')) {
+        if (statement.trim()) await tx.$executeRawUnsafe(statement);
+      }
     }
-    const sql = fs.readFileSync(new URL('../migrations/20261202_sheet_exports.sql', import.meta.url), 'utf8');
-    for (const statement of sql.split('-- statement-breakpoint')) {
-      if (statement.trim()) await tx.$executeRawUnsafe(statement);
+    const [conversion] = await tx.$queryRaw`
+      SELECT obj_description(oid,'pg_class') AS marker FROM pg_class
+      WHERE oid=to_regclass('public.crm_sheet_conversion_state')`;
+    if (conversion && !conversion.marker?.startsWith('wareongo.crm-sheet-conversions.v1:')) {
+      throw new Error('UNRECOGNIZED_SHEET_CONVERSION_SCHEMA');
     }
-    return { applied: true };
+    if (!conversion) {
+      const sql = fs.readFileSync(new URL('../migrations/20261202_sheet_conversions.sql', import.meta.url), 'utf8');
+      for (const statement of sql.split('-- statement-breakpoint')) {
+        if (statement.trim()) await tx.$executeRawUnsafe(statement);
+      }
+    }
+    return existing.length && conversion ? { alreadyApplied: true } : { applied: true };
   }, { timeout: 30000 });
 }
 

@@ -128,7 +128,7 @@ function* batches(items, size) {
 }
 
 // Resolve current Workspace Member IDs through the roster; ambiguous IDs fail closed.
-export function createSyncEngine({ prisma, listRecordPages, logger = console }) {
+export function createSyncEngine({ prisma, listRecordPages, syncStageHistory, logger = console }) {
   async function loadMemberMaps() {
     const rows = await prisma.verifiedNumber.findMany({
       where: { email: { not: null }, is_active: true },
@@ -577,6 +577,10 @@ export function createSyncEngine({ prisma, listRecordPages, logger = console }) 
       }
     }
 
+    if (syncStageHistory) {
+      try { summary.streams.stageHistory = await syncStageHistory(); }
+      catch { summary.streams.stageHistory = { error: 'EXPORT_HISTORY_SYNC_FAILED' }; }
+    }
     summary.status = Object.values(summary.streams).some(r => r.error || streamStatus(r) === "error") ? "partial" : "ok";
     summary.durationMs = Date.now() - startedAt;
     const memory = observeMemory();

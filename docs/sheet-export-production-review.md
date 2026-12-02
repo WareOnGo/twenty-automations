@@ -1,5 +1,44 @@
 # Sheet export release review
 
+## Conversion-feed extension (2026-12-02)
+
+The extension reuses the scheduler, publisher lease, private configuration and
+keyless Sheets client. Review covered audit ingestion, persistent conversion
+episodes, duplicate submissions, feed ownership, native dates and baseline import.
+
+Findings addressed before release:
+
+- GCLID alone cannot identify a retraction after requalification. Retractions now
+  includes the original Conversion Time, approved during implementation.
+- One invalid duplicate must not retract another valid submission. Validity is
+  aggregated by exact GCLID; simultaneous stage events are processed together.
+- Source updatedAt is not a qualification timestamp. Native audit happensAt takes
+  precedence; fallback uses the poll observation clock and persists it.
+- Delivery acknowledgements can be lost. The fenced DB ledger commits first;
+  subsequent reconciliations preserve times and adjustment identities.
+- Conversion tabs could collide with another subscription. Registration now
+  serializes ownership checks across primary and auxiliary tabs.
+- Retained leads that leave a filter must not newly qualify there. Current filter
+  eligibility gates new qualifications; counted episodes still receive retractions.
+- A CRM refresh between the leads and ledger snapshots must not mix source
+  versions. Such a cycle fails before Sheets writes and retries.
+- Real baseline click IDs, sheet IDs and partner values stay outside Git. New
+  tables have RLS and revoke PUBLIC/anon/authenticated/service_role privileges.
+
+Validation included transition/retry/privacy tests, the existing regression suite,
+the isolated reminder harness (24 scenarios, no external fetches or messages),
+Prisma validation, a dependency audit reporting zero advisories, and private CSV
+validation covering all 43 prior uploads. A repository scan found no current
+credentials, real destinations, partner names or baseline click IDs. Pattern
+matches were existing synthetic test credentials.
+
+The initial preview contained 50 active conversion episodes and one retraction.
+These counts are a point-in-time check. Google Ads ingestion remains a separate
+Marketing setup. See [conversion operations](google-ads-conversion-exports.md)
+for provenance, baseline rules, bounded state, late-history failures and validation.
+
+## Original exporter review
+
 Reviewed on 2 December 2026 (Asia/Kolkata). Scope: the pending mirror-to-Sheets
 exporter, live Twenty picklists, credentials/configuration, and deployment changes.
 This report records pre-release checks; the GitHub Actions run for the release

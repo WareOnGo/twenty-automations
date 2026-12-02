@@ -1,0 +1,62 @@
+{
+  "id": "google-ads-export",
+  "enabled": false,
+  "spreadsheetId": null,
+  "sheetId": null,
+  "filters": [
+    {
+      "field": "leadSource",
+      "op": "eq",
+      "value": "WEBSITE_GOOGLE_ADS"
+    }
+  ],
+  "columns": [
+    "opportunityId",
+    "name",
+    "stage",
+    "companyName",
+    "city",
+    "requirementInSft",
+    "budget",
+    {
+      "field": "createdAt",
+      "format": "sheet-datetime",
+      "timeZone": "Asia/Kolkata"
+    },
+    {
+      "field": "updatedAt",
+      "format": "sheet-datetime",
+      "timeZone": "Asia/Kolkata"
+    },
+    "leadSource",
+    "description",
+    "pocName",
+    "pocPhoneNumber",
+    "companyEmail",
+    "gclid"
+  ],
+  "options": {
+    "sort": {
+      "field": "createdAt",
+      "direction": "DESCENDING"
+    },
+    "conversions": {
+      "uploadSheetId": 1,
+      "retractionsSheetId": 2,
+      "name": "YOUR_CONVERSION_ACTION",
+      "from": "2026-10-11T18:30:00.000Z",
+      "qualifiedStages": [
+        "RFQ_RECEIVED",
+        "PROPOSAL_DRAFTED",
+        "PROPOSAL_SHARED",
+        "FOLLOW_UP",
+        "SITE_VISIT",
+        "NEGOTIATION",
+        "AGREEMENT_WORK",
+        "MONEY_COLLECTION",
+        "DEAL_CLOSED"
+      ],
+      "retractionStage": "RFQ_NOT_RELEVANT"
+    }
+  }
+}

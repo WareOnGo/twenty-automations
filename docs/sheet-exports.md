@@ -37,6 +37,7 @@ One private `crm_sheet_exports` row defines one destination tab:
 | `sheetId` | Numeric tab ID (`gid`), including `0`; survives tab renames |
 | `filters` | Nonempty list of conditions, combined with AND |
 | `columns` | Ordered field keys or display-rule objects; `opportunityId` must be first |
+| `options` | Optional date sort and stateful conversion-feed configuration |
 
 A destination tab can belong to only one export. Credentials are never stored in
 this table. RLS and revoked public/API-role access keep configuration private.
@@ -100,6 +101,13 @@ explicit zone, for example `02 Dec 2026, 02:20 IST`; its default zone is UTC whe
 omitted. Unformatted date columns retain their source strings. Invalid zones,
 options, or nonempty formatted dates fail before publishing.
 
+`sheet-datetime` writes numeric Sheet date/time cells displayed in the specified
+zone. With a native date column, `options.sort` can select its `field` and direction
+(`ASCENDING` or `DESCENDING`); sorting preserves the entire row and its manual cells.
+The ads template uses native dates and createdAt descending. Partner display rules
+remain independent. For optional Upload/Retractions tabs backed by durable stage
+history, see [conversion feeds](google-ads-conversion-exports.md).
+
 Description exclusions remove whole lines whose leading text matches a literal
 prefix, ignoring case and leading whitespace. They are limited to 20 prefixes
 of at most 100 characters each. The partner template removes the click-ID line;
@@ -139,7 +147,7 @@ The common sheet-ready format is:
 }
 ```
 
-Cells are strings, nulls become empty strings, multi-selects become comma-separated
+Cells are strings except numeric `sheet-datetime` columns; nulls become empty strings, multi-selects become comma-separated
 values, and contact names/phones/emails are flattened. Date columns use their
 configured display rules. Native update timestamps describe the source record; they do not control
 which records are exported. Every run evaluates the current mirror, so changes to

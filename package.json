@@ -18,7 +18,9 @@
     "sheets:migrate": "node scripts/migrate-sheet-exports.js",
     "sheets:configure": "node scripts/sheet-exports.js configure",
     "sheets:preview": "node scripts/sheet-exports.js preview",
-    "sheets:fields": "node scripts/sheet-exports.js fields"
+    "sheets:fields": "node scripts/sheet-exports.js fields",
+    "sheets:conversions-preview": "node scripts/sheet-exports.js conversions-preview",
+    "sheets:conversions-seed": "node scripts/sheet-exports.js conversions-seed"
   },
   "keywords": [],
   "author": "",

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { planSheetUpdate, sheetDataset, validateSheetExport } from '../lib/sheet-export.js';
+import { conversionDatasets, planConversionUpdate } from '../lib/sheet-conversions.js';
 
 export function exportErrorCode(error) {
   return /^(?:SHEETS?|EXPORT|INVALID|UNSUPPORTED)_[A-Z0-9_]+$/.test(error?.message)
@@ -27,10 +28,25 @@ export function createSheetExportEngine({ repository, sheets, enabled, clock = (
           const dataset = sheetDataset(config, snapshot);
           const sheet = await sheets.read(config);
           const { requests, ...counts } = planSheetUpdate(dataset, sheet);
+          let conversionCounts;
+          if (config.options.conversions) {
+            const { state } = await repository.conversionSnapshot(config, token, clock(), { expectedSyncedAt: snapshot.syncedAt });
+            const feeds = conversionDatasets(state, config.options.conversions);
+            // Validate both dedicated tabs before mutating either. All requests
+            // share the parent workbook, lease and durable episode ledger.
+            const feedRequests = [];
+            for (const feed of feeds) {
+              await assertCurrent();
+              const target = { ...config, sheetId: feed.sheetId };
+              feedRequests.push(...planConversionUpdate(feed, await sheets.read(target)));
+            }
+            requests.push(...feedRequests);
+            conversionCounts = { upload: feeds[0].rows.length, retractions: feeds[1].rows.length };
+          }
           await sheets.write(config, requests, assertCurrent);
           await assertCurrent();
           await repository.recordResult(config.id, { status: 'ok', syncedAt: snapshot.syncedAt });
-          results.push({ id: config.id, status: 'ok', ...counts });
+          results.push({ id: config.id, status: 'ok', ...counts, ...(conversionCounts ? { conversions: conversionCounts } : {}) });
         } catch (error) {
           const code = exportErrorCode(error);
           results.push({ id: input.id, status: 'error', error: code });

@@ -121,11 +121,32 @@ model CrmSheetExport {
   sheetId       Int?     @map("sheet_id")
   filters       Json
   columns       Json
+  options       Json     @default("{}")
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
 
   @@unique([spreadsheetId, sheetId])
   @@map("crm_sheet_exports")
+}
+
+model CrmStageEvent {
+  eventId         String   @id @map("event_id")
+  opportunityId   String   @map("opportunity_id")
+  fromStage       String?  @map("from_stage")
+  toStage         String   @map("to_stage")
+  happenedAt      DateTime @map("happened_at") @db.Timestamptz(6)
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+
+  @@index([opportunityId, happenedAt, eventId], map: "crm_stage_events_lead_time_idx")
+  @@map("crm_stage_events")
+}
+
+model CrmSheetConversionState {
+  exportId  String   @id @map("export_id")
+  state     Json
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+
+  @@map("crm_sheet_conversion_state")
 }
 
 // CRM reminder beta: private tables installed by reminders:migrate, never db push.

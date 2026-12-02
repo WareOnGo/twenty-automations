@@ -3,8 +3,11 @@ import { listRecordPages } from "./twenty.service.js";
 import { createSyncEngine } from "./sync-engine.js";
 import { runLeadReminders } from "./lead-reminder.service.js";
 import { runSheetExports } from "./sheet-export.service.js";
+import { syncStageHistory } from './stage-history.service.js';
 
-const engine = createSyncEngine({ prisma, listRecordPages });
+const engine = createSyncEngine({ prisma, listRecordPages, syncStageHistory: async () =>
+  process.env.CRM_SHEET_EXPORTS_ENABLED === 'true'
+    ? syncStageHistory(prisma, listRecordPages) : { skipped: true } });
 
 export async function runSync(options) {
   const summary = await engine.runSync(options);

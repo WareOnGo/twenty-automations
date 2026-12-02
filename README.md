@@ -127,7 +127,9 @@ call Twenty or a database; verify production RSS and checkpoint progress after d
 This is a current REST mirror, not a historical backup of the entire Twenty workspace:
 standalone people/companies and attachment bytes are not separate streams, and records
 already deleted before ingestion cannot be reconstructed. Stage history records moves
-observed by the poller, not a complete pre-sync audit trail.
+observed by the poller. Conversion subscriptions additionally enable a native
+stage-audit stream; see [conversion feeds](docs/google-ads-conversion-exports.md)
+for backfill coverage and observation fallbacks.
 
 Before deploying this change to the worker, run the additive migration against the
 configured Supabase connection (do **not** run `prisma db push` on this shared database):
@@ -153,7 +155,8 @@ RLS and no public/API-role grants. Analyst access belongs on separately masked v
 
 Configured Google Sheet exports run as a follow-up to this existing sync schedule.
 They read only the synced database, use one shared filter/column interface, and remove
-rows that no longer match. Delivery defaults to disabled. See
+rows that no longer match. Optional conversion feeds retain qualification episodes
+and retract them only when all duplicate submissions become invalid. Delivery defaults to disabled. See
 [Sheet exports](docs/sheet-exports.md) for the channel-partner and Google Ads templates,
 read-only previews, and credential setup.
 
@@ -169,6 +172,42 @@ Defined in `sql/pg_cron_cutover.sql`, running in Supabase:
 `/closure-checklist` is trigger-based, not scheduled. Its safety-net scan is written but commented out — it depends on a Twenty field that doesn't exist yet (see Known gaps).
 
 All four mail/sync endpoints accept `{"dryRunEmail": "you@wareongo.com"}` to redirect all output to one inbox.
+
+### Google Sheet subscription configuration
+
+The publisher reads its **live configuration from `public.crm_sheet_exports` in
+Postgres**. Each row contains a destination spreadsheet/tab, filters, ordered columns,
+display rules, optional conversion tabs/sorting, and an `enabled` switch. It reads the configuration on every sync run.
+
+Editable JSON copies live on the EC2 worker, outside the Git checkout:
+
+```text
+/home/ec2-user/.config/crm-automations/sheet-exports/
+├── channel-partner-export.json
+└── google-ads-export.json
+```
+
+The directory has mode `0700` and the files have mode `0600`. Keep actual sheet
+IDs, partner filter values, and other subscriber-specific settings in these private
+files and the database; the repository contains only generic templates.
+
+After editing a file, preview and register it from the deployed app directory:
+
+```bash
+cd /home/ec2-user/app
+npm run sheets:preview -- --config=/home/ec2-user/.config/crm-automations/sheet-exports/channel-partner-export.json
+npm run sheets:configure -- /home/ec2-user/.config/crm-automations/sheet-exports/channel-partner-export.json
+```
+
+Use `google-ads-export.json` for the other subscription. Editing a JSON file alone
+does not update the publisher: `sheets:configure` saves it to the live database.
+The next ten-minute cron run uses the registered settings without an app restart.
+To add another subscriber, create a private file with a unique `id` and register it
+the same way. For changes to an existing tab's column layout, follow the
+[layout-change procedure](docs/sheet-exports.md#row-ownership-and-removals).
+
+The global publishing switch, `CRM_SHEET_EXPORTS_ENABLED`, is in the worker's
+`/home/ec2-user/app/.env`; changing that environment setting requires a reload.
 
 ## SLA rules
 

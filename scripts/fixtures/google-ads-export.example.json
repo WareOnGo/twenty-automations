@@ -4,12 +4,41 @@
   "spreadsheetId": null,
   "sheetId": null,
   "filters": [
-    { "field": "leadSource", "op": "eq", "value": "WEBSITE_GOOGLE_ADS" }
+    {
+      "field": "leadSource",
+      "op": "eq",
+      "value": "WEBSITE_GOOGLE_ADS"
+    }
   ],
   "columns": [
-    "opportunityId", "name", "stage", "companyName", "city", "requirementInSft", "budget",
-    { "field": "createdAt", "format": "datetime", "timeZone": "Asia/Kolkata" },
-    { "field": "updatedAt", "format": "datetime", "timeZone": "Asia/Kolkata" },
-    "leadSource", "description", "pocName", "pocPhoneNumber", "companyEmail", "gclid"
-  ]
+    "opportunityId",
+    "name",
+    "stage",
+    "companyName",
+    "city",
+    "requirementInSft",
+    "budget",
+    {
+      "field": "createdAt",
+      "format": "sheet-datetime",
+      "timeZone": "Asia/Kolkata"
+    },
+    {
+      "field": "updatedAt",
+      "format": "sheet-datetime",
+      "timeZone": "Asia/Kolkata"
+    },
+    "leadSource",
+    "description",
+    "pocName",
+    "pocPhoneNumber",
+    "companyEmail",
+    "gclid"
+  ],
+  "options": {
+    "sort": {
+      "field": "createdAt",
+      "direction": "DESCENDING"
+    }
+  }
 }

@@ -1,3 +1,4 @@
+import { validateConversionOptions } from './sheet-conversions.js';
 // The same flat, versioned format is used for previews and every sheet destination.
 // Filter values and destination IDs are configuration data, never source constants.
 export const EXPORT_FIELDS = Object.freeze([
@@ -40,12 +41,12 @@ export function validateSheetExport(input, { destinationRequired = true } = {}) 
     if (Object.keys(column).some(key => !['field', 'format', 'timeZone', 'excludeLinePrefixes'].includes(key))) {
       throw new Error('INVALID_EXPORT_COLUMN_OPTIONS');
     }
-    if (column.format !== undefined && (column.format !== 'datetime' || !dateFields.has(column.field))) {
+    if (column.format !== undefined && (!['datetime', 'sheet-datetime'].includes(column.format) || !dateFields.has(column.field))) {
       throw new Error('INVALID_EXPORT_COLUMN_FORMAT');
     }
-    if (column.timeZone !== undefined && (column.format !== 'datetime' ||
+    if (column.timeZone !== undefined && (!['datetime', 'sheet-datetime'].includes(column.format) ||
         typeof column.timeZone !== 'string' || column.timeZone.length > 100)) throw new Error('INVALID_EXPORT_TIME_ZONE');
-    if (column.format === 'datetime') {
+    if (['datetime', 'sheet-datetime'].includes(column.format)) {
       try { new Intl.DateTimeFormat('en-IN', { timeZone: column.timeZone ?? 'UTC' }); }
       catch { throw new Error('INVALID_EXPORT_TIME_ZONE'); }
     }
@@ -77,7 +78,14 @@ export function validateSheetExport(input, { destinationRequired = true } = {}) 
   if ((destinationRequired || sheetId !== null) && (!Number.isSafeInteger(sheetId) || sheetId < 0)) {
     throw new Error('INVALID_EXPORT_SHEET_ID');
   }
-  return { id: input.id, enabled: input.enabled === true, spreadsheetId, sheetId, columns, filters };
+  const options = input.options ?? {};
+  if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      Object.keys(options).some(key => !['sort', 'conversions'].includes(key))) throw new Error('INVALID_EXPORT_OPTIONS');
+  if (options.sort && (Object.keys(options.sort).some(key => !['field', 'direction'].includes(key)) ||
+      !columns.some(column => columnField(column) === options.sort.field && column.format === 'sheet-datetime') ||
+      !['ASCENDING', 'DESCENDING'].includes(options.sort.direction))) throw new Error('INVALID_EXPORT_SORT');
+  if (options.conversions) validateConversionOptions(options.conversions, sheetId);
+  return { id: input.id, enabled: input.enabled === true, spreadsheetId, sheetId, columns, filters, options };
 }
 
 function cell(field, value) {
@@ -118,15 +126,24 @@ export function sheetDataset(config, snapshot) {
         value = value.split(/\r\n|\n|\r/)
           .filter(line => !prefixes.some(prefix => line.trimStart().toLowerCase().startsWith(prefix))).join('\n');
       }
-      if (value && column.format === 'datetime') {
+      if (value && ['datetime', 'sheet-datetime'].includes(column.format)) {
         const date = new Date(value);
         if (!Number.isFinite(+date)) throw new Error('UNSUPPORTED_EXPORT_DATE');
         const timeZone = column.timeZone ?? 'UTC';
-        if (!formatters.has(timeZone)) formatters.set(timeZone, new Intl.DateTimeFormat('en-IN', {
-          timeZone, year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit',
-          hourCycle: 'h23', timeZoneName: 'short',
+        if (column.format === 'sheet-datetime') {
+          // Sheets serials represent local wall time. Compute it explicitly so
+          // this column does not depend on the workbook's default time zone.
+          const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone,
+            year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+          }).formatToParts(date).filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+          value = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) / 86400000 + 25569;
+        } else {
+          if (!formatters.has(timeZone)) formatters.set(timeZone, new Intl.DateTimeFormat('en-IN', {
+            timeZone, year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit',
+            hourCycle: 'h23', timeZoneName: 'short',
         }));
         value = formatters.get(timeZone).format(date);
+        }
       }
       return value;
     });
@@ -138,6 +155,10 @@ export function sheetDataset(config, snapshot) {
     version: 1, exportId: config.id, source: { object: 'opportunities', syncedAt: snapshot.syncedAt.toISOString() },
     columns: config.columns.map(columnField),
     rows,
+    ...(config.columns.some(column => column.format === 'sheet-datetime') ? {
+      dateColumns: config.columns.flatMap((column, index) => column.format === 'sheet-datetime' ? [index] : []),
+    } : {}),
+    ...(config.options?.sort ? { sort: { index: config.columns.map(columnField).indexOf(config.options.sort.field), direction: config.options.sort.direction } } : {}),
   };
 }
 
@@ -168,7 +189,8 @@ export function planSheetUpdate(dataset, sheet) {
   let previousWriteBytes = 0;
   const write = (row, cells) => {
     // Explicit stringValue preserves phone zeros and treats '=...' as literal text.
-    const values = { values: cells.map(value => ({ userEnteredValue: { stringValue: value } })) };
+    const values = { values: cells.map(value => ({ userEnteredValue: typeof value === 'number'
+      ? { numberValue: value } : { stringValue: value } })) };
     const previous = requests.at(-1)?.updateCells;
     const bytes = Buffer.byteLength(JSON.stringify(values));
     if (previous?.range.endRowIndex === row && previous.rows.length < 100 &&
@@ -213,5 +235,15 @@ export function planSheetUpdate(dataset, sheet) {
       range: { sheetId: sheet.sheetId, dimension: 'ROWS', startIndex: row, endIndex: row + 1 },
     } });
   }
+  for (const index of rows.length ? dataset.dateColumns ?? [] : []) requests.push({ repeatCell: {
+    range: { sheetId: sheet.sheetId, startRowIndex: 1, endRowIndex: Math.max(2, nextRow - removedRows.length), startColumnIndex: index, endColumnIndex: index + 1 },
+    cell: { userEnteredFormat: { numberFormat: { type: 'DATE_TIME', pattern: 'dd mmm yyyy, hh:mm:ss' } } },
+    fields: 'userEnteredFormat.numberFormat',
+  } });
+  if (dataset.sort && rows.length > 1) requests.push({ sortRange: {
+    range: { sheetId: sheet.sheetId, startRowIndex: 1, endRowIndex: nextRow - removedRows.length,
+      startColumnIndex: 0, endColumnIndex: grid.columnCount },
+    sortSpecs: [{ dimensionIndex: dataset.sort.index, sortOrder: dataset.sort.direction }, { dimensionIndex: 0, sortOrder: 'ASCENDING' }],
+  } });
   return { requests, added, updated, removed: removedRows.length, matched: rows.length };
 }

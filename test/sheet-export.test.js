@@ -6,6 +6,7 @@ import { migrateSheetExports } from '../scripts/migrate-sheet-exports.js';
 import { createSheetExportRepository } from '../src/services/sheet-export.repository.js';
 import { createSheetExportEngine } from '../src/services/sheet-export-engine.js';
 import { planSheetUpdate, sheetDataset, validateSheetExport } from '../src/lib/sheet-export.js';
+import { syncStageHistory } from '../src/services/stage-history.service.js';
 
 function adapter(pg) {
   const query = (strings, values) => pg.query(strings.reduce((sql, part, i) => sql + (i ? '$' + i : '') + part, ''),
@@ -33,7 +34,7 @@ before(async () => {
 after(async () => { await pg?.close(); });
 beforeEach(async () => {
   now = new Date();
-  await pg.exec('TRUNCATE opportunities,sync_checkpoints,crm_sheet_exports');
+  await pg.exec('TRUNCATE opportunities,sync_checkpoints,crm_sheet_exports,crm_sheet_conversion_state,crm_stage_events,stage_transitions');
   await pg.query("INSERT INTO sync_checkpoints(object,last_run_status,last_run_at) VALUES ('opportunities','ok',$1)", [now.toISOString()]);
 });
 async function insert(id, extra = {}, deletedAt = null) {
@@ -47,21 +48,36 @@ function apply(sheet, requests) {
     if (request.updateSheetProperties) Object.assign(sheet, request.updateSheetProperties.properties.gridProperties);
     else if (request.updateCells) {
       const { range, rows } = request.updateCells;
-      assert.equal(rows.length, range.endRowIndex - range.startRowIndex);
-      for (const [i, row] of rows.entries()) {
+      for (let i = 0; i < range.endRowIndex - range.startRowIndex; i++) {
+        const row = rows[i] ?? { values: Array.from({ length: range.endColumnIndex - range.startColumnIndex }, () => ({ userEnteredValue: { stringValue: '' } })) };
         assert.equal(row.values.length, range.endColumnIndex - range.startColumnIndex);
         const target = sheet.values[range.startRowIndex + i] ??= [];
         row.values.forEach((cell, j) => {
-          assert.deepEqual(Object.keys(cell.userEnteredValue), ['stringValue']);
-          target[j] = cell.userEnteredValue.stringValue;
+          assert.equal(Object.keys(cell.userEnteredValue).length, 1);
+          assert.ok(['stringValue','numberValue'].includes(Object.keys(cell.userEnteredValue)[0]));
+          target[j] = cell.userEnteredValue.stringValue ?? cell.userEnteredValue.numberValue;
         });
       }
     } else if (request.deleteDimension) {
       const { startIndex, endIndex } = request.deleteDimension.range;
       sheet.values.splice(startIndex, endIndex - startIndex);
       sheet.rowCount -= endIndex - startIndex;
+    } else if (request.repeatCell) {
+      sheet.numberFormats ??= []; sheet.numberFormats.push(request.repeatCell);
+    } else if (request.sortRange) {
+      const { range, sortSpecs } = request.sortRange;
+      const sorted = sheet.values.slice(range.startRowIndex, range.endRowIndex).sort((a,b) => {
+        for (const spec of sortSpecs) {
+          const x=a[spec.dimensionIndex],y=b[spec.dimensionIndex];
+          const diff=x===y?0:x<y?-1:1;
+          if(diff) return diff*(spec.sortOrder==='DESCENDING'?-1:1);
+        }
+        return 0;
+      });
+      sheet.values.splice(range.startRowIndex,sorted.length,...sorted);
     } else assert.fail('Unexpected Sheets operation');
   }
+  while (sheet.values.length && sheet.values.at(-1).every(value => value === '')) sheet.values.pop();
 }
 function transport() {
   const f = { sheets: new Map(), reads: [], writes: [], fail: new Set(), loseReply: false };
@@ -69,14 +85,19 @@ function transport() {
     read: async config => {
       f.reads.push(config.id);
       if (f.fail.has(config.id)) throw new Error('SHEETS_HTTP_403');
-      if (!f.sheets.has(config.id)) f.sheets.set(config.id, { sheetId: config.sheetId, rowCount: 100, columnCount: 26, values: [] });
-      return structuredClone(f.sheets.get(config.id));
+      const key = config.sheetId === 0 ? config.id : config.id + ':' + config.sheetId;
+      if (!f.sheets.has(key)) f.sheets.set(key, { sheetId: config.sheetId, rowCount: 100, columnCount: 26, values: [] });
+      return structuredClone(f.sheets.get(key));
     },
     write: async (config, requests, beforeBatch) => {
       if (!requests.length) return;
       await beforeBatch();
       f.writes.push({ id: config.id, requests: structuredClone(requests) });
-      apply(f.sheets.get(config.id), requests);
+      for (const request of requests) {
+        const operation = Object.values(request)[0];
+        const sheetId = operation.range?.sheetId ?? operation.properties?.sheetId;
+        apply(f.sheets.get(sheetId === 0 ? config.id : config.id + ':' + sheetId), [request]);
+      }
       if (f.loseReply) { f.loseReply = false; throw new Error('SHEETS_REQUEST_FAILED'); }
     },
   };
@@ -95,7 +116,7 @@ test('export configuration migration is idempotent and private', async () => {
     }
   }
   await repository.saveConfiguration(partnerConfig());
-  await assert.rejects(repository.saveConfiguration(adsConfig({ spreadsheetId: 'synthetic_spreadsheet' })), /duplicate key/);
+  await assert.rejects(repository.saveConfiguration(adsConfig({ spreadsheetId: 'synthetic_spreadsheet' })), /DESTINATION_CONFLICT/);
   await pg.exec("COMMENT ON TABLE crm_sheet_exports IS 'unrecognized'");
   await assert.rejects(migrateSheetExports(db), /UNRECOGNIZED/);
   await pg.exec("COMMENT ON TABLE crm_sheet_exports IS 'wareongo.crm-sheet-exports.v1: test'");
@@ -343,4 +364,83 @@ test('cell limits also cover contact fields and arrays, and reject nested object
       syncedAt: now, records: [{ id: 'synthetic', data: { [field]: value } }],
     }), error);
   }
+});
+
+const conversionOptions = () => ({ conversions: { uploadSheetId: 1, retractionsSheetId: 2,
+  name: 'Synthetic qualification', from: '2026-01-01T00:00:00.000Z',
+  qualifiedStages: ['RFQ_RECEIVED','PROPOSAL_SHARED'], retractionStage: 'RFQ_NOT_RELEVANT' } });
+async function stageAudit(leadId, toStage, minutesAgo, id) {
+  await pg.query('INSERT INTO crm_stage_events(event_id,opportunity_id,to_stage,happened_at,source_updated_at) VALUES($1,$2,$3,$4,$4)',
+    [id,leadId,toStage,new Date(+now-minutesAgo*60000).toISOString()]);
+}
+async function historyHealthy() {
+  await pg.query("INSERT INTO sync_checkpoints(object,last_run_status,last_run_at) VALUES('stage-events','ok',$1) ON CONFLICT(object) DO UPDATE SET last_run_status='ok',last_run_at=EXCLUDED.last_run_at",[now.toISOString()]);
+}
+
+test('conversion ledger is private, source/fencing failures stop delivery, and lost ACK converges without duplicate adjustments',async()=>{
+  for(const table of ['crm_stage_events','crm_sheet_conversion_state']) {
+    assert.equal((await pg.query('SELECT relrowsecurity FROM pg_class WHERE relname=$1',[table])).rows[0].relrowsecurity,true);
+    for(const role of ['anon','authenticated','service_role']) assert.equal((await pg.query('SELECT has_table_privilege($1,$2,\'SELECT\') AS exposed',[role,table])).rows[0].exposed,false);
+  }
+  const config=validateSheetExport(adsConfig({options:conversionOptions()}));
+  await repository.saveConfiguration(config);await insert('a',{leadSource:'WEBSITE_GOOGLE_ADS',gclidGoogleAds:'synthetic-click',stage:'RFQ_RECEIVED'});
+  await stageAudit('a','RFQ_RECEIVED',10,'a1');
+  const f=transport();assert.equal((await f.run()).exports[0].error,'EXPORT_HISTORY_UNAVAILABLE');assert.equal(f.writes.length,0);
+  await historyHealthy();
+  const preview=await repository.conversionSnapshot(config,null,now,{preview:true});assert.equal(preview.state.episodes.length,1);
+  assert.equal((await pg.query('SELECT count(*)::int AS n FROM crm_sheet_conversion_state')).rows[0].n,0);
+  await assert.rejects(repository.conversionSnapshot(config,'wrong-token',now),/LEASE_LOST/);
+  f.loseReply=true;assert.equal((await f.run()).status,'partial');
+  const original=f.sheets.get('ads-export:1').values[1][2];
+  assert.equal((await f.run()).status,'ok');assert.equal(f.writes.length,1);
+  await pg.query("UPDATE opportunities SET data=jsonb_set(data,'{stage}','\"RFQ_NOT_RELEVANT\"') WHERE opportunity_id='a'");
+  await stageAudit('a','RFQ_NOT_RELEVANT',5,'a2');
+  f.loseReply=true;assert.equal((await f.run()).status,'partial');assert.equal((await f.run()).status,'ok');
+  assert.equal(f.sheets.get('ads-export:1').values.length,1);
+  const adjustments=f.sheets.get('ads-export:2').values;assert.equal(adjustments.length,2);assert.equal(adjustments[1][2],original);
+  await pg.query("UPDATE opportunities SET data=jsonb_set(data,'{stage}','\"PROPOSAL_SHARED\"') WHERE opportunity_id='a'");
+  await stageAudit('a','PROPOSAL_SHARED',1,'a3');assert.equal((await f.run()).status,'ok');
+  assert.notEqual(f.sheets.get('ads-export:1').values[1][2],original);assert.equal(adjustments.length,2);
+});
+
+test('conversion tab ownership cannot overlap another subscription and bad headers prevent all writes',async()=>{
+  await repository.saveConfiguration(adsConfig({options:conversionOptions()}));
+  await assert.rejects(repository.saveConfiguration(partnerConfig({spreadsheetId:'synthetic_ads_sheet',sheetId:1})),/DESTINATION_CONFLICT/);
+  await historyHealthy();const f=transport();f.sheets.set('ads-export:2',{sheetId:2,rowCount:100,columnCount:26,values:[['wrong header']]});
+  assert.equal((await f.run()).exports[0].error,'EXPORT_HEADER_MISMATCH');assert.equal(f.writes.length,0);
+});
+
+test('native date serials sort complete rows newest first without losing manual notes',async()=>{
+  const config=adsConfig({columns:['opportunityId','name',{field:'createdAt',format:'sheet-datetime',timeZone:'Asia/Kolkata'}],
+    options:{sort:{field:'createdAt',direction:'DESCENDING'}}});await repository.saveConfiguration(config);
+  await insert('older',{leadSource:'WEBSITE_GOOGLE_ADS',createdAt:'2026-11-01T00:00:00.000Z'});
+  await insert('newer',{leadSource:'WEBSITE_GOOGLE_ADS',createdAt:'2026-11-02T00:00:00.000Z'});
+  const f=transport();assert.equal((await f.run()).status,'ok');const sheet=f.sheets.get('ads-export');
+  assert.equal(sheet.values[1][0],'newer');assert.equal(typeof sheet.values[1][2],'number');
+  assert.equal(sheet.values[1][2],Date.UTC(2026,10,2,5,30)/86400000+25569);
+  sheet.values[0].push('Manual notes');sheet.values[1].push('Keep with newer');
+  await insert('newest',{leadSource:'WEBSITE_GOOGLE_ADS',createdAt:'2026-11-03T00:00:00.000Z'});
+  assert.equal((await f.run()).status,'ok');assert.deepEqual(sheet.values.slice(1).map(row=>row[0]),['newest','newer','older']);
+  assert.equal(sheet.values[2][3],'Keep with newer');assert.equal(sheet.numberFormats[0].cell.userEnteredFormat.numberFormat.type,'DATE_TIME');
+});
+
+test('stage audit sync retains watermark on incomplete pagination and retries native events idempotently',async()=>{
+  await repository.saveConfiguration(adsConfig({options:conversionOptions()}));
+  const audit={id:'synthetic-audit',targetOpportunityId:'a',happensAt:new Date(+now-60000).toISOString(),updatedAt:now.toISOString(),properties:{diff:{stage:{before:'NEW_LEAD',after:'RFQ_RECEIVED'}}}};
+  const fail=async function*(){yield[audit];throw new Error('synthetic failure');};
+  await assert.rejects(syncStageHistory(db,fail),/HISTORY_SYNC_FAILED/);
+  assert.equal((await pg.query("SELECT last_updated_at FROM sync_checkpoints WHERE object='stage-events'")).rows[0].last_updated_at,null);
+  const ok=async function*(){yield[audit];};await syncStageHistory(db,ok);await syncStageHistory(db,ok);
+  assert.equal((await pg.query('SELECT count(*)::int AS n FROM crm_stage_events')).rows[0].n,1);
+  assert.equal((await pg.query("SELECT last_run_status FROM sync_checkpoints WHERE object='stage-events'")).rows[0].last_run_status,'ok');
+});
+
+test('baseline import is explicit, disabled-only and cannot overwrite initialized conversion state',async()=>{
+  const config=adsConfig({options:conversionOptions()});await repository.saveConfiguration(config);
+  const baseline={through:now.toISOString(),conversions:[{gclid:'synthetic-click',conversionAt:new Date(+now-600000).toISOString()}]};
+  await assert.rejects(repository.seedConversions(config.id,baseline),/REQUIRES_DISABLED/);
+  await repository.saveConfiguration({...config,enabled:false});
+  assert.deepEqual(await repository.seedConversions(config.id,baseline),{seeded:1});
+  await assert.rejects(repository.seedConversions(config.id,baseline),/ALREADY_INITIALIZED/);
+  await assert.rejects(repository.seedConversions(config.id,{...baseline,conversions:[...baseline.conversions,...baseline.conversions]}),/INVALID/);
 });
